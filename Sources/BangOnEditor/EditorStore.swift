@@ -29,6 +29,13 @@ final class EditorStore: ObservableObject {
     @Published var showCaptions = false
     @Published var showVersions = false
     @Published var showColor = false
+    @Published var showCloudGPUExport = false
+    @Published var cloudGPUs: [CloudGPU.GPUOption] = []
+    @Published var liveGPURentals: [CloudGPU.RentalSession] = []
+    @Published var activeGPUSessionID: String?
+    @Published var cloudGPUBusy = false
+    @Published var cloudGPUStatus = ""
+    @Published var cloudBundleSummary: CloudGPU.RenderBundle?
     /// Plain subtitle cues for the preview (the export burns in the same ones).
     @Published var subtitleCues: [Captions.Cue] = []
     /// Graphics are played live from their files (instant changes); off = play their renders.
@@ -1667,6 +1674,123 @@ final class EditorStore: ObservableObject {
             try Exporter.writeOTIO(p, to: url.path)
             status = "Timeline saved for Resolve / Premiere: \(url.lastPathComponent)"
         } catch { errorMessage = error.localizedDescription }
+    }
+
+    // MARK: - Higgsfield Cloud GPU Export
+
+    func openCloudGPUExport() {
+        guard project != nil else { return }
+        prepareCloudBundlePreview(preset: .hevcHigh)
+        showCloudGPUExport = true
+    }
+
+    func prepareCloudBundlePreview(preset: Exporter.Preset) {
+        guard let p = project, let dir = projectDir else { return }
+        let cues = p.subtitles == nil ? [] : Captions.subtitleCues(p, analyses)
+        cloudBundleSummary = try? CloudGPU.prepareBundle(project: p, preset: preset, subtitles: cues, bundleDir: dir + "/cloud-export")
+    }
+
+    /// Free read-only lookup of Higgsfield rentable GPUs + currently live boxes.
+    func refreshCloudGPUs() {
+        guard !cloudGPUBusy else { return }
+        cloudGPUBusy = true
+        cloudGPUStatus = "Fetching live Higgsfield GPUs & pricing…"
+        Task.detached(priority: .userInitiated) {
+            let gpus = (try? CloudGPU.listGPUs()) ?? []
+            let live = (try? CloudGPU.listLiveRentals()) ?? []
+            await MainActor.run {
+                self.cloudGPUs = gpus
+                self.liveGPURentals = live
+                if self.activeGPUSessionID == nil { self.activeGPUSessionID = live.first?.sessionID }
+                self.cloudGPUBusy = false
+                if gpus.isEmpty {
+                    self.cloudGPUStatus = "Couldn't read Higgsfield GPUs — check that Higgsfield MCP is connected & signed in."
+                } else {
+                    self.cloudGPUStatus = "Found \(gpus.count) GPU tiers" + (live.isEmpty ? "" : " · \(live.count) live box")
+                }
+            }
+        }
+    }
+
+    /// Immediately stops a rented Higgsfield GPU box to halt billing.
+    func stopCloudGPU(sessionID: String? = nil) {
+        guard let sid = sessionID ?? activeGPUSessionID ?? liveGPURentals.first?.sessionID else { return }
+        cloudGPUBusy = true
+        cloudGPUStatus = "Stopping Higgsfield GPU (\(sid.prefix(8))…)…"
+        status = cloudGPUStatus
+        Task.detached(priority: .userInitiated) {
+            let res = Result { try CloudGPU.stopRental(sessionID: sid) }
+            let live = (try? CloudGPU.listLiveRentals()) ?? []
+            await MainActor.run {
+                self.cloudGPUBusy = false
+                self.liveGPURentals = live
+                if self.activeGPUSessionID == sid { self.activeGPUSessionID = live.first?.sessionID }
+                switch res {
+                case .success:
+                    self.cloudGPUStatus = "GPU stopped — billing halted."
+                    self.status = "Higgsfield GPU stopped"
+                case .failure(let e):
+                    self.cloudGPUStatus = "Stop failed: \(e.localizedDescription)"
+                    self.errorMessage = e.localizedDescription
+                }
+            }
+        }
+    }
+
+    /// Runs the user-approved Higgsfield Cloud GPU export and downloads the finished file to disk.
+    func startCloudGPUExport(preset: Exporter.Preset, settings: CloudGPU.ExportSettings) {
+        guard let p = project, let dir = projectDir, !cloudGPUBusy else { return }
+        CloudGPU.saveSettings(settings)
+        let panel = NSSavePanel()
+        let ext = preset == .proResMaster ? "mov" : "mp4"
+        panel.nameFieldStringValue = "\(p.name) gpu.\(ext)"
+        panel.allowedContentTypes = [preset == .proResMaster ? .quickTimeMovie : .mpeg4Movie]
+        panel.directoryURL = URL(fileURLWithPath: dir)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        cloudGPUBusy = true
+        cloudGPUStatus = "Starting Higgsfield \(settings.gpuType) GPU export…"
+        status = cloudGPUStatus
+        let started = Date()
+        let cues = p.subtitles == nil ? [] : Captions.subtitleCues(p, analyses)
+        let snapshot = p
+        let outPath = url.path
+
+        Task.detached(priority: .userInitiated) {
+            let res = Result {
+                try CloudGPU.exportOnHiggsfield(
+                    project: snapshot, preset: preset, subtitles: cues, projectDir: dir,
+                    outputPath: outPath, settings: settings,
+                    onSessionID: { sid in
+                        Task { @MainActor in self.activeGPUSessionID = sid }
+                    },
+                    progress: { msg in
+                        Task { @MainActor in
+                            self.cloudGPUStatus = msg
+                            self.status = msg
+                        }
+                    }
+                )
+            }
+            let live = (try? CloudGPU.listLiveRentals()) ?? []
+            await MainActor.run {
+                self.cloudGPUBusy = false
+                self.liveGPURentals = live
+                if settings.autoStopAfterExport && live.isEmpty { self.activeGPUSessionID = nil }
+                switch res {
+                case .success(let summary):
+                    self.cloudGPUStatus = String(format: "GPU export done in %.0fs — %@", Date().timeIntervalSince(started), summary)
+                    self.status = String(format: "Exported on Higgsfield GPU in %.0fs", Date().timeIntervalSince(started))
+                    if FileManager.default.fileExists(atPath: outPath) {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    }
+                case .failure(let e):
+                    self.cloudGPUStatus = "GPU export failed: \(e.localizedDescription)"
+                    self.errorMessage = e.localizedDescription
+                    self.status = "Cloud GPU export failed"
+                }
+            }
+        }
     }
 
     /// A project file opens; anything else is imported as a clip.

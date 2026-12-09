@@ -12,7 +12,7 @@ Drop in your raw clips, let the editor cut dead air, retakes, and flubs cleanly 
 - **Effect Controls & On-Canvas Transform Box:** Position, Scale, Rotation, Opacity, Crop (Top/Bottom/Left/Right), Flip H/V, and Audio Volume per clip/B-roll, with draggable keyframes, easing curves (`Linear`, `Ease`, `Ease In`, `Ease Out`), and an interactive bounding box over the preview.
 - **Instant Titles + Custom Motion Graphics:** Add instant text overlays (`T`) rendered directly by the compositor in zero seconds, or brief full HTML/CSS/SVG/GSAP motion graphics (via HyperFrames) with transparency and explainer speaker-box cards.
 - **Multicam, Sound & Finishing:** Audio cross-correlation camera sync (including separate sound recorders), Vision face/lip speaker auto-switching, built-in CC0/synthesized SFX pack + opt-in SFX folders, automatic music ducking, EBU R128 loudness (`-14` / `-16` / `-23` LUFS), colour grading + `.cube` LUTs + camera matching, and proxies for 4K playback.
-- **Export anywhere:** HEVC, H.264, ProRes 422, burned-in subtitles + `.srt`, Final Cut Pro 7 `.xml` (Premiere Pro / Resolve), and `.otio` (OpenTimelineIO).
+- **Export anywhere:** HEVC, H.264, ProRes 422, on-demand **Higgsfield Cloud GPU (NVIDIA NVENC)** exporting (`⇧⌘E`, via Higgsfield MCP with auto-stop & hourly credit cap), burned-in subtitles + `.srt`, Final Cut Pro 7 `.xml` (Premiere Pro / Resolve), and `.otio` (OpenTimelineIO).
 
 ## Requirements
 
