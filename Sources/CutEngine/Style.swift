@@ -214,12 +214,9 @@ public enum StyleAnalyzer {
          "bestFrames": [up to 6 numbers 1-16 of overview frames that best show the captions and graphics]}
         """
         var ai: [String: Any] = [:]
-        if let claude = Tools.find("claude") {
-            let r = try run(claude, ["-p", "--output-format", "text", "--allowedTools", "Read", "--permission-mode", "acceptEdits"],
-                            stdin: prompt, timeout: 900, cwd: workDir)
-            if r.status == 0, let s = r.stdout.firstIndex(of: "{"), let e = r.stdout.lastIndex(of: "}"),
-               let j = try? JSONSerialization.jsonObject(with: Data(r.stdout[s...e].utf8)) as? [String: Any] { ai = j }
-        }
+        if let res = try? AIProvider.callWorkspaceRead(prompt: prompt, cwd: workDir, timeout: 900),
+           let s = res.text.firstIndex(of: "{"), let e = res.text.lastIndex(of: "}"),
+           let j = try? JSONSerialization.jsonObject(with: Data(res.text[s...e].utf8)) as? [String: Any] { ai = j }
         ref.summary = ai["summary"] as? String ?? ""
         ref.captions = (ai["captions"] as? String).flatMap { $0.lowercased() == "none" ? nil : $0 } ?? ""
         ref.graphics = (ai["graphics"] as? String).flatMap { $0.lowercased() == "none" ? nil : $0 } ?? ""
@@ -229,7 +226,7 @@ public enum StyleAnalyzer {
         ref.punchIns = ai["punchIns"] as? Bool ?? false
         ref.moves = (ai["moves"] as? [String])?.filter { !$0.isEmpty }
         if let z = ai["punchZoom"] as? Double { ref.punchZoom = min(1.5, max(1.05, z)) }
-        if ref.summary.isEmpty { throw EngineError.other("The AI couldn't describe the reference (is Claude Code signed in?)") }
+        if ref.summary.isEmpty { throw EngineError.other("The AI couldn't describe the reference (is \(AIProvider.selected.displayName) CLI signed in?)") }
 
         // 6. Full-size frames for the graphics designer.
         let best = (ai["bestFrames"] as? [Int] ?? []).filter { (1...16).contains($0) }

@@ -107,7 +107,7 @@ struct BangOnEditorApp: App {
                                                                             set: { store.setLoudness($0 ? -14 : nil) }))
             }
         }
-        Settings { SettingsView() }
+        Settings { SettingsView(store: store) }
     }
 }
 
@@ -198,8 +198,9 @@ struct StartView: View {
     }
 }
 
-/// Bang On Pro › Settings…: projects folder, Pexels key, opt-in SFX folders and CLI tool status.
+/// Bang On Pro › Settings…: AI provider, projects folder, Pexels key, opt-in SFX folders and CLI tool status.
 struct SettingsView: View {
+    @ObservedObject var store: EditorStore
     @State private var key = Stock.apiKey ?? ""
     @State private var saved = false
     @State private var projectsRoot = EditorStore.projectsRoot
@@ -208,6 +209,29 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section("AI Provider") {
+                Picker("Active AI", selection: Binding(
+                    get: { store.aiProvider },
+                    set: { store.setAIProvider($0); checks = Tools.checkEnvironment() }
+                )) {
+                    ForEach(AIProvider.allCases) { p in
+                        Text(p == .auto ? "Auto (first installed)" : p.shortSubtitle).tag(p)
+                    }
+                }
+                .pickerStyle(.menu)
+                ForEach(AIProvider.concrete) { p in
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: p.isInstalled ? "checkmark.circle.fill" : "circle.dashed")
+                            .foregroundStyle(p.isInstalled ? .green : .secondary)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(p.shortSubtitle).font(.system(size: 12, weight: .medium))
+                            Text(p.isInstalled ? "Installed and ready" : p.installHint)
+                                .font(.system(size: 10, design: p.isInstalled ? .default : .monospaced))
+                                .foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                    }
+                }
+            }
             Section("Projects Folder") {
                 HStack {
                     Text((projectsRoot as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
@@ -266,7 +290,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 540, height: 520)
+        .frame(width: 560, height: 620)
         .onAppear {
             projectsRoot = EditorStore.projectsRoot
             sfxFolders = SoundLibrary.cached().folders

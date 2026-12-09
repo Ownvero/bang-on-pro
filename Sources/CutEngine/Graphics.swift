@@ -443,9 +443,8 @@ public enum GraphicStudio {
 
     // MARK: The agent
 
-    /// Runs Claude Code in the graphic's folder with the HyperFrames skills, limited to that folder's work.
+    /// Runs the selected AI design agent (Antigravity, Claude, or ChatGPT) in the graphic's folder.
     static func agent(dir: String, task: String?, progress: @escaping (String) -> Void) throws -> String {
-        guard let claude = Tools.find("claude") else { throw EngineError.toolMissing("claude") }
         let prompt = """
         You are the motion designer inside Bang On Pro, a video editor. Read brief.md in this folder first: it \
         says what to make, how long, at what size, what is being said underneath and when, and the house style.
@@ -479,41 +478,7 @@ public enum GraphicStudio {
         one frame, and exits must be as clean as entrances. Work fast: review once, and a second time only if something is broken. Don't run preview or render yourself (review.sh renders a draft).
         End with ONE line saying what you made.
         """
-        let allowed = ["Read", "Write", "Edit", "Glob", "Grep", "Skill",
-                       "Bash(npx --yes \(hyperframes):*)", "Bash(npx hyperframes:*)", "Bash(bash review.sh:*)",
-                       "Bash(ls:*)", "Bash(cat:*)", "Bash(mkdir:*)", "Bash(cp:*)", "Bash(ffprobe:*)", "Bash(ffmpeg:*)"]
-        var final = "", failed = false
-        let r = try runStreaming(claude, ["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
-                                          "--allowedTools"] + allowed, stdin: prompt, timeout: 1800, cwd: dir) { line in
-            guard let d = line.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
-            if o["type"] as? String == "result" {
-                final = (o["result"] as? String) ?? ""
-                failed = (o["is_error"] as? Bool) ?? false
-                return
-            }
-            guard o["type"] as? String == "assistant", let m = o["message"] as? [String: Any],
-                  let content = m["content"] as? [[String: Any]] else { return }
-            for c in content where c["type"] as? String == "tool_use" {
-                let name = c["name"] as? String ?? "", input = c["input"] as? [String: Any] ?? [:]
-                let cmd = input["command"] as? String ?? ""
-                if name == "Bash" {
-                    if cmd.hasPrefix("bash review.sh") || cmd.contains("&& bash review.sh") { progress("Reviewing it over the footage") }
-                    else if cmd.contains(" check") { progress("Checking layout and contrast") }
-                    else if cmd.contains(" lint") { progress("Checking the build") }
-                    else if cmd.contains(" add ") || cmd.contains(" catalog") { progress("Looking at registry pieces") }
-                } else if name == "Write" || name == "Edit" {
-                    progress("Designing")
-                } else if name == "Read", (input["file_path"] as? String ?? "").contains("sheet.jpg") {
-                    progress("Looking at the frames")
-                } else if name == "Skill" {
-                    progress("Reading the HyperFrames guide")
-                }
-            }
-        }
-        if r.status != 0 || failed {
-            throw EngineError.toolFailed("design agent", r.status, String((final.isEmpty ? r.stderr : final).suffix(1500)))
-        }
-        return final.split(separator: "\n").last.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? "Done"
+        return try AIProvider.runDesignAgent(prompt: prompt, dir: dir, hyperframes: hyperframes, timeout: 1800, progress: progress)
     }
 
     // MARK: Inputs for the designer

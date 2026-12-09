@@ -1,7 +1,7 @@
 import CutEngine
 import Foundation
 
-/// boe chat <project.json> "<what you want>" [--select A-B] [--at seconds] [--clip N]
+/// boe chat <project.json> "<what you want>" [--select A-B] [--at seconds] [--clip N] [--ai antigravity|claude|chatgpt|auto]
 /// Talks to the edit agent exactly as the app does, applies the change, saves project.json and chat.json.
 /// "undo" requests pop the CLI's own undo stack (undo.json next to the project).
 func runChat(_ args: [String]) {
@@ -19,6 +19,7 @@ func runChat(_ args: [String]) {
     let undoPath = dir + "/undo.json"
     var undoStack = (FileManager.default.contents(atPath: undoPath).flatMap { try? dec.decode([Project].self, from: $0) }) ?? []
 
+    if let aiOpt = opt("--ai"), let chosen = AIProvider.parse(aiOpt) { AIProvider.setSelected(chosen) }
     var selection: ClosedRange<Int>?
     if let s = opt("--select") {
         let parts = s.split(separator: "-").compactMap { Int($0) }

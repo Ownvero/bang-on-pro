@@ -20,7 +20,7 @@ public enum EngineError: LocalizedError {
 public enum Tools {
     static let searchDirs: [String] = {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return ["/opt/homebrew/bin", "/usr/local/bin", "\(home)/.local/bin", "/usr/bin", "/bin"]
+        return ["/opt/homebrew/bin", "/usr/local/bin", "\(home)/.local/bin", "\(home)/.antigravity/bin", "\(home)/.npm-global/bin", "/usr/bin", "/bin"]
     }()
 
     public static func find(_ name: String) -> String? {
@@ -64,8 +64,10 @@ public enum Tools {
 
     /// Checks external CLI dependencies so the UI can guide first-time users instead of failing mid-edit.
     public static func checkEnvironment() -> [ToolCheck] {
-        let hasClaude = find("claude") != nil
-        let hasCodex = find("codex") != nil
+        let installedAI = AIProvider.concrete.filter(\.isInstalled)
+        let aiDetail = installedAI.isEmpty
+            ? "Install Antigravity (agy), Claude (claude), or ChatGPT (codex)"
+            : "Ready: " + installedAI.map(\.displayName).joined(separator: ", ") + " (active: \(AIProvider.selected.displayName))"
         return [
             ToolCheck(name: "ffmpeg", required: true, installed: find("ffmpeg") != nil && find("ffprobe") != nil,
                       detail: "Video/audio probing, waveforms, proxies and loudness",
@@ -76,9 +78,9 @@ public enum Tools {
             ToolCheck(name: "Whisper model", required: true, installed: whisperModel != nil,
                       detail: "ggml-small.en.bin (or any ggml-*.bin) in ~/Library/Application Support/BangOnEditor/models/",
                       installHint: "Download ggml-small.en.bin from huggingface.co/ggerganov/whisper.cpp"),
-            ToolCheck(name: "AI CLI (claude or codex)", required: true, installed: hasClaude || hasCodex,
-                      detail: hasClaude ? "Claude Code CLI ready" : hasCodex ? "Codex CLI ready (Claude recommended for graphics)" : "Powers Ask editing, flub detection and custom graphics",
-                      installHint: "npm install -g @anthropic-ai/claude-code && claude login"),
+            ToolCheck(name: "AI CLI (Antigravity, Claude, or ChatGPT)", required: true, installed: !installedAI.isEmpty,
+                      detail: aiDetail,
+                      installHint: "agy / claude / codex — see Settings › AI Provider"),
             ToolCheck(name: "Node / npx", required: false, installed: find("npx") != nil,
                       detail: "Optional: required for custom AI-designed HyperFrames motion graphics",
                       installHint: "brew install node"),

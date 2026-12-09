@@ -16,8 +16,11 @@ struct ChatView: View {
                         if store.chat.isEmpty { examples }
                         ForEach(store.chat) { t in bubble(t).id(t.id) }
                         if store.chatBusy {
-                            HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Thinking…").font(.caption).foregroundStyle(.secondary) }
-                                .id("busy")
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.small)
+                                Text("Thinking with \(store.aiProvider.displayName)…").font(.caption).foregroundStyle(.secondary)
+                            }
+                            .id("busy")
                         }
                     }
                     .padding(10)
@@ -27,8 +30,42 @@ struct ChatView: View {
                 .onChange(of: store.chatBusy) { b in if b { withAnimation { proxy.scrollTo("busy", anchor: .bottom) } } }
             }
             Divider()
-            VStack(alignment: .leading, spacing: 4) {
-                Text(contextHint).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Menu {
+                        ForEach(AIProvider.allCases) { p in
+                            Button {
+                                store.setAIProvider(p)
+                            } label: {
+                                let ready = p.isInstalled
+                                let suffix = p == .auto ? "" : (ready ? " (ready)" : " (install \(p.binaryName ?? ""))")
+                                if store.aiProvider == p {
+                                    Label("\(p.displayName)\(suffix)", systemImage: "checkmark")
+                                } else {
+                                    Text("\(p.displayName)\(suffix)")
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(store.aiProvider.isInstalled ? Color.green : Color.orange)
+                                .frame(width: 6, height: 6)
+                            Text(store.aiProvider.displayName)
+                                .font(.system(size: 11, weight: .medium))
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 8))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.08)))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Choose AI provider: Antigravity, Claude, ChatGPT, or Auto")
+                    Text(contextHint).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer(minLength: 0)
+                }
                 HStack(alignment: .bottom, spacing: 6) {
                     TextField("Tell it what you want…", text: $draft, axis: .vertical)
                         .textFieldStyle(.roundedBorder)

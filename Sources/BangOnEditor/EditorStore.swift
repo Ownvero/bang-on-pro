@@ -62,6 +62,14 @@ final class EditorStore: ObservableObject {
     /// The conversation with the edit agent, saved as chat.json next to the project.
     @Published var chat: [EditAgent.Turn] = []
     @Published var chatBusy = false
+    /// Active AI provider (Auto, Antigravity, Claude, or ChatGPT).
+    @Published var aiProvider: AIProvider = AIProvider.selected
+
+    func setAIProvider(_ provider: AIProvider) {
+        aiProvider = provider
+        AIProvider.setSelected(provider)
+        status = "AI set to \(provider.displayName)"
+    }
 
     let player = AVPlayer()
     private var built: CompositionBuilder.Built?
@@ -373,7 +381,7 @@ final class EditorStore: ObservableObject {
 
     var aiSummary: String {
         guard let p = project else { return "" }
-        if let prov = p.aiProvider { return "Flubs read by \(prov == "claude" ? "Claude" : "Codex")." }
+        if let prov = p.aiProvider { return "Flubs read by \(AIProvider.displayName(for: prov))." }
         // No error recorded: the flub read just never ran on this project (made from the command line), not a broken AI.
         guard let e = p.aiError else { return "" }
         return "AI flub check failed (\(e)) — only repeated lines were checked."
@@ -1481,11 +1489,12 @@ final class EditorStore: ObservableObject {
         chat.append(EditAgent.Turn(role: "user", text: request))
         saveChat()
         chatBusy = true
-        status = "Thinking about “\(request)”…"
+        let chosenProvider = aiProvider
+        status = "Thinking with \(chosenProvider.displayName)…"
         let started = Date()
         let dir = projectDir
         Task.detached(priority: .userInitiated) {
-            var result = Result { try EditAgent.ask(request, context: ctx) }
+            var result = Result { try EditAgent.ask(request, context: ctx, provider: chosenProvider) }
             // Stock footage the answer asks for is downloaded before anything is applied.
             var stockMedia: [MediaAsset] = [], stockNotes: [String] = []
             if case .success(var ans) = result, let dir, ans.operations.contains(where: { $0.op == "stock" || ($0.op == "graphic" && !($0.stock ?? []).isEmpty) }) {
@@ -1497,13 +1506,13 @@ final class EditorStore: ObservableObject {
                 self.chatBusy = false
                 switch result {
                 case .failure(let e):
-                    var t = EditAgent.Turn(role: "editor", text: "I couldn't reach the AI: \(e.localizedDescription)")
+                    var t = EditAgent.Turn(role: "editor", text: "I couldn't reach \(chosenProvider.displayName): \(e.localizedDescription)")
                     t.failed = true
                     self.chat.append(t)
-                    self.status = "AI unavailable"
+                    self.status = "\(chosenProvider.displayName) unavailable"
                 case .success(let ans):
                     self.handle(ans, stock: stockMedia, notes: stockNotes)
-                    self.status = String(format: "Answered in %.0fs", Date().timeIntervalSince(started))
+                    self.status = String(format: "Answered by %@ in %.0fs", AIProvider.displayName(for: ans.provider), Date().timeIntervalSince(started))
                 }
                 self.saveChat()
             }

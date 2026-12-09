@@ -20,7 +20,10 @@ Drop in your raw clips, let the editor cut dead air, retakes, and flubs cleanly 
 - **FFmpeg:** `brew install ffmpeg`
 - **whisper.cpp:** `brew install whisper-cpp` + a GGML Whisper model (e.g. `ggml-small.en.bin`) placed in:
   `~/Library/Application Support/BangOnEditor/models/`
-- **AI CLI:** [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`, signed in) or Codex CLI (`codex`)
+- **AI CLI (choose inside Ask or Settings):**
+  - **Antigravity** (`agy`): `curl -fsSL https://antigravity.google/cli/install.sh | bash`
+  - **Claude** (`claude`): [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`, signed in)
+  - **ChatGPT** (`codex`): OpenAI Codex CLI (`npm install -g @openai/codex && codex login`)
 - **Optional:**
   - Node.js (`brew install node`) for custom AI-designed HyperFrames motion graphics
   - Free [Pexels API key](https://www.pexels.com/api/) (configured in **Settings**) for automatic stock B-roll

@@ -276,35 +276,18 @@ public enum EditAgent {
 
     // MARK: Ask
 
-    public static func ask(_ request: String, context: Context) throws -> Answer {
+    public static func ask(_ request: String, context: Context, provider: AIProvider = .selected) throws -> Answer {
         let prompt = buildPrompt(request, context)
         var errors: [String] = []
-        for provider in ["claude", "codex"] {
+        for candidate in provider.candidateOrder() {
             do {
-                let raw = try callModel(provider, prompt)
-                if let a = parse(raw, provider: provider) { return a }
-                errors.append("\(provider): unreadable answer")
-            } catch { errors.append("\(provider): \(error.localizedDescription)") }
+                let timeout: TimeInterval = candidate == .chatgpt ? 240 : 600
+                let raw = try AIProvider.callText(candidate, prompt: prompt, timeout: timeout)
+                if let a = parse(raw, provider: candidate.rawValue) { return a }
+                errors.append("\(candidate.displayName): unreadable answer")
+            } catch { errors.append("\(candidate.displayName): \(error.localizedDescription)") }
         }
         throw EngineError.toolFailed("AI", 1, errors.joined(separator: "; "))
-    }
-
-    static func callModel(_ provider: String, _ prompt: String) throws -> String {
-        if provider == "claude" {
-            guard let claude = Tools.find("claude") else { throw EngineError.toolMissing("claude") }
-            // A full pass (a reference matched, a dozen graphics briefed) can take several minutes to write.
-            let t0 = Date()
-            let r = try run(claude, ["-p", "--output-format", "text", "--tools", ""], stdin: prompt, timeout: 600, cwd: NSTemporaryDirectory())
-            if r.status != 0, Date().timeIntervalSince(t0) > 595 { throw EngineError.other("claude took longer than 10 minutes") }
-            guard r.status == 0 else { throw EngineError.toolFailed("claude", r.status, String((r.stderr + r.stdout).suffix(800))) }
-            return r.stdout
-        }
-        guard let codex = Tools.find("codex") else { throw EngineError.toolMissing("codex") }
-        let out = NSTemporaryDirectory() + "boe_codex_\(UUID().uuidString).txt"
-        let r = try run(codex, ["exec", "--skip-git-repo-check", "-o", out, prompt], timeout: 240, cwd: NSTemporaryDirectory())
-        guard r.status == 0 else { throw EngineError.toolFailed("codex", r.status, r.stderr) }
-        defer { try? FileManager.default.removeItem(atPath: out) }
-        return (try? String(contentsOfFile: out, encoding: .utf8)) ?? ""
     }
 
     // MARK: Prompt

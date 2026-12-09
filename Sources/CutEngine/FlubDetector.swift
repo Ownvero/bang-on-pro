@@ -17,23 +17,23 @@ public enum FlubDetector {
         public var aiError: String?
     }
 
-    public static func detect(words: [Word], useAI: Bool = true) -> Report {
+    public static func detect(words: [Word], useAI: Bool = true, provider: AIProvider = .selected) -> Report {
         let repeats = repeatedTakes(words)
         guard useAI, !words.isEmpty else { return Report(findings: repeats, provider: nil, aiError: useAI ? nil : "AI turned off") }
 
         let prompt = buildPrompt(words)
         var lastError: String? = nil
-        for provider in ["claude", "codex"] {
+        for candidate in provider.candidateOrder() {
             do {
-                if let found = try ask(provider: provider, prompt: prompt, wordCount: words.count) {
+                if let found = try ask(provider: candidate, prompt: prompt, wordCount: words.count) {
                     // Keep anything the deterministic detector is sure of that the AI missed.
                     var all = found
                     for r in repeats where !all.contains(where: { $0.from <= r.to && r.from <= $0.to }) { all.append(r) }
-                    return Report(findings: all.sorted { $0.from < $1.from }, provider: provider, aiError: nil)
+                    return Report(findings: all.sorted { $0.from < $1.from }, provider: candidate.rawValue, aiError: nil)
                 }
-                lastError = "\(provider) gave no usable answer"
+                lastError = "\(candidate.displayName) gave no usable answer"
             } catch {
-                lastError = "\(provider): \(error.localizedDescription)"
+                lastError = "\(candidate.displayName): \(error.localizedDescription)"
             }
         }
         return Report(findings: repeats, provider: nil, aiError: lastError)
@@ -83,21 +83,8 @@ public enum FlubDetector {
         """
     }
 
-    static func ask(provider: String, prompt: String, wordCount: Int) throws -> [Finding]? {
-        let raw: String
-        if provider == "claude" {
-            guard let claude = Tools.find("claude") else { throw EngineError.toolMissing("claude") }
-            let r = try run(claude, ["-p", "--output-format", "text", "--tools", ""], stdin: prompt, timeout: 240, cwd: NSTemporaryDirectory())
-            guard r.status == 0 else { throw EngineError.toolFailed("claude", r.status, r.stderr) }
-            raw = r.stdout
-        } else {
-            guard let codex = Tools.find("codex") else { throw EngineError.toolMissing("codex") }
-            let out = NSTemporaryDirectory() + "boe_codex_\(UUID().uuidString).txt"
-            let r = try run(codex, ["exec", "--skip-git-repo-check", "-o", out, prompt], timeout: 300, cwd: NSTemporaryDirectory())
-            guard r.status == 0 else { throw EngineError.toolFailed("codex", r.status, r.stderr) }
-            raw = (try? String(contentsOfFile: out, encoding: .utf8)) ?? ""
-            try? FileManager.default.removeItem(atPath: out)
-        }
+    static func ask(provider: AIProvider, prompt: String, wordCount: Int) throws -> [Finding]? {
+        let raw = try AIProvider.callText(provider, prompt: prompt, timeout: provider == .chatgpt ? 300 : 240)
         return parseAnswer(raw, wordCount: wordCount)
     }
 

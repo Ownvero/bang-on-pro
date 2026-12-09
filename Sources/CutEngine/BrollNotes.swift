@@ -9,7 +9,7 @@ public enum BrollNotes {
     }
 
     public static func describe(_ media: [MediaAsset], projectDir: String, progress: @escaping (String) -> Void = { _ in }) -> [String: String] {
-        guard !media.isEmpty, let ffmpeg = Tools.find("ffmpeg"), let claude = Tools.find("claude") else { return [:] }
+        guard !media.isEmpty, let ffmpeg = Tools.find("ffmpeg"), AIProvider.selected.isInstalled else { return [:] }
         let dir = projectDir + "/cache/broll-notes"
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         var lines: [String] = []
@@ -32,10 +32,9 @@ public enum BrollNotes {
         \(lines.joined(separator: "\n"))
         Answer with only JSON: {"<id>": "one line", ...}
         """
-        guard let r = try? run(claude, ["-p", "--output-format", "text", "--allowedTools", "Read", "--permission-mode", "acceptEdits"],
-                               stdin: prompt, timeout: 900, cwd: dir), r.status == 0,
-              let s = r.stdout.firstIndex(of: "{"), let e = r.stdout.lastIndex(of: "}"),
-              let j = try? JSONSerialization.jsonObject(with: Data(r.stdout[s...e].utf8)) as? [String: String] else { return [:] }
+        guard let res = try? AIProvider.callWorkspaceRead(prompt: prompt, cwd: dir, timeout: 900),
+              let s = res.text.firstIndex(of: "{"), let e = res.text.lastIndex(of: "}"),
+              let j = try? JSONSerialization.jsonObject(with: Data(res.text[s...e].utf8)) as? [String: String] else { return [:] }
         let ids = Set(media.map(\.id))
         return j.filter { ids.contains($0.key) && !$0.value.isEmpty }
     }
