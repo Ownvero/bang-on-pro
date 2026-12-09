@@ -1,4 +1,4 @@
-# Bang On Editor
+# Bang On Pro
 
 An open-source, native macOS AI-first video editor for talking-head, YouTube, and podcast shoots — with a Premiere-style timeline, real Effect Controls, and round-trip XML/OTIO export to Premiere Pro and DaVinci Resolve.
 
@@ -31,11 +31,11 @@ Drop in your raw clips, let the editor cut dead air, retakes, and flubs cleanly 
 # Run the test suite
 swift test
 
-# Build and package ~/Applications/Bang On Editor.app
+# Build and package ~/Applications/Bang On Pro.app
 bash scripts/make-app.sh
 
 # Launch the app
-open "$HOME/Applications/Bang On Editor.app"
+open "$HOME/Applications/Bang On Pro.app"
 ```
 
 > **Tip:** If your repo lives on an exFAT external drive, pass `--scratch-path "$HOME/Library/Caches/BangOnEditor/build"` to `swift build` / `swift test` (`scripts/make-app.sh` already does this automatically).

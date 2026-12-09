@@ -24,7 +24,7 @@ struct BangOnEditorApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Bang On Editor") {
+        WindowGroup("Bang On Pro") {
             ContentView(store: store)
                 .frame(minWidth: 1120, minHeight: 720)
                 .preferredColorScheme(.dark)
@@ -121,7 +121,7 @@ struct StartView: View {
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 18) {
-                Text("Bang On Editor").font(.system(size: 28, weight: .bold))
+                Text("Bang On Pro").font(.system(size: 28, weight: .bold))
                 Text("Drop clips anywhere in this window to start a project, or drop a project folder to open it.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button { store.chooseImport() } label: {
@@ -198,7 +198,7 @@ struct StartView: View {
     }
 }
 
-/// Bang On Editor › Settings…: projects folder, Pexels key, opt-in SFX folders and CLI tool status.
+/// Bang On Pro › Settings…: projects folder, Pexels key, opt-in SFX folders and CLI tool status.
 struct SettingsView: View {
     @State private var key = Stock.apiKey ?? ""
     @State private var saved = false
@@ -370,7 +370,7 @@ struct ContentView: View {
 
     var toolbar: some View {
         HStack(spacing: 10) {
-            Text(store.project?.name ?? "Bang On Editor").font(.headline)
+            Text(store.project?.name ?? "Bang On Pro").font(.headline)
             if let a = store.primaryAsset {
                 Text("\(a.width)×\(a.height) · \(String(format: "%.2f", a.fps)) fps").font(.caption).foregroundStyle(.secondary)
             }

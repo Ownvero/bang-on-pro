@@ -163,7 +163,7 @@ public enum GraphicStudio {
             try "reference/\nreview/\nrenders/\n.hyperframes/\nnode_modules/\n".write(toFile: dir + "/.gitignore", atomically: true, encoding: .utf8)
             _ = try run(git, ["init", "-q"], cwd: dir)
             _ = try run(git, ["add", "-A"], cwd: dir)
-            _ = try run(git, ["-c", "user.name=Bang On Editor", "-c", "user.email=editor@localhost", "commit", "-q", "-m", "scaffold"], cwd: dir)
+            _ = try run(git, ["-c", "user.name=Bang On Pro", "-c", "user.email=editor@localhost", "commit", "-q", "-m", "scaffold"], cwd: dir)
         } else if g.version > 0 {
             // Start from the version the edit uses now (an undo may have stepped back), dropping any half-made attempt.
             _ = try run(git, ["checkout", "-q", "v\(g.version)", "--", "."], cwd: dir)
@@ -266,7 +266,7 @@ public enum GraphicStudio {
 
         // 6. Keep this version.
         _ = try run(git, ["add", "-A"], cwd: dir)
-        _ = try run(git, ["-c", "user.name=Bang On Editor", "-c", "user.email=editor@localhost", "commit", "-q", "--allow-empty",
+        _ = try run(git, ["-c", "user.name=Bang On Pro", "-c", "user.email=editor@localhost", "commit", "-q", "--allow-empty",
                           "-m", "v\(version): " + String((g.pending ?? g.brief).prefix(200))], cwd: dir)
         _ = try run(git, ["tag", "-f", "v\(version)"], cwd: dir)
 
@@ -333,7 +333,7 @@ public enum GraphicStudio {
         await lighten(movie)
         g.fullFrame = await isFullFrame(movie)
         _ = try run(git, ["add", "-A"], cwd: dir)
-        _ = try run(git, ["-c", "user.name=Bang On Editor", "-c", "user.email=editor@localhost", "commit", "-q", "--allow-empty", "-m", "v\(version): changed by hand"], cwd: dir)
+        _ = try run(git, ["-c", "user.name=Bang On Pro", "-c", "user.email=editor@localhost", "commit", "-q", "--allow-empty", "-m", "v\(version): changed by hand"], cwd: dir)
         _ = try run(git, ["tag", "-f", "v\(version)"], cwd: dir)
         g.version = version; g.movie = movie; g.needsRender = nil; g.status = .ready
         return g
@@ -447,7 +447,7 @@ public enum GraphicStudio {
     static func agent(dir: String, task: String?, progress: @escaping (String) -> Void) throws -> String {
         guard let claude = Tools.find("claude") else { throw EngineError.toolMissing("claude") }
         let prompt = """
-        You are the motion designer inside Bang On Editor, a video editor. Read brief.md in this folder first: it \
+        You are the motion designer inside Bang On Pro, a video editor. Read brief.md in this folder first: it \
         says what to make, how long, at what size, what is being said underneath and when, and the house style.
         \(task.map { "\nTHE EDITOR NOW ASKS FOR THIS CHANGE to the existing graphic (keep everything else as it is):\n\($0)\n" } ?? "\nMake it from scratch: design it yourself for this moment (the motion recipes brief.md points to are fine to follow); no generic stock-template look.\n")
         Build it as a HyperFrames composition in this folder (index.html; sub-compositions and registry blocks are fine). \

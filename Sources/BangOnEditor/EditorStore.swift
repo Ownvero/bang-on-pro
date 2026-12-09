@@ -1701,7 +1701,7 @@ final class EditorStore: ObservableObject {
         panel.message = "Choose a project folder"
         panel.directoryURL = URL(fileURLWithPath: Self.projectsRoot)
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        guard let f = Self.projectFile(in: url) else { errorMessage = "\(url.lastPathComponent) isn't a Bang On Editor project (no project.json in it)."; return }
+        guard let f = Self.projectFile(in: url) else { errorMessage = "\(url.lastPathComponent) isn't a Bang On Pro project (no project.json in it)."; return }
         openProject(at: f)
     }
 

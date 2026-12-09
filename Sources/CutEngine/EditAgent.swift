@@ -71,7 +71,7 @@ public enum EditAgent {
 
     // MARK: Feature parity registry
 
-    /// Every editing capability in Bang On Editor's UI panels and timeline.
+    /// Every editing capability in Bang On Pro's UI panels and timeline.
     /// Kept in sync with `capabilityOps` and tested in `FeatureParityTests` so UI features and AI actions cannot drift apart.
     public enum Capability: String, CaseIterable {
         case cutWords, restoreWords, restoreCut, pacing, splitClip, moveStoryClip, clipGaps
@@ -510,7 +510,7 @@ public enum EditAgent {
 
         let original = p.storyOrder.reduce(0) { $0 + $1.duration }
         return """
-        You are the assistant editor inside Bang On Editor, a video editing app. The editor (a person) is talking \
+        You are the assistant editor inside Bang On Pro, a video editing app. The editor (a person) is talking \
         to you in their own words, maybe typed fast, with typos, slang or speech-to-text mistakes. Work out what they \
         mean and do it. You have full control of the timeline: cuts, pacing, takes, clip order, multicam angles, \
         B-roll across tracks V2–V5, keyframed Effect Controls (position, scale, rotation, opacity), effects, \
