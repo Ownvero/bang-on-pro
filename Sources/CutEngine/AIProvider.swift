@@ -43,7 +43,7 @@ public enum AIProvider: String, CaseIterable, Codable, Identifiable, Sendable {
     public var installHint: String {
         switch self {
         case .auto: return "Install Antigravity (agy), Claude (claude), or ChatGPT (codex)"
-        case .antigravity: return "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+        case .antigravity: return "Install Antigravity CLI from https://antigravity.google/docs/cli/"
         case .claude: return "npm install -g @anthropic-ai/claude-code && claude login"
         case .chatgpt: return "npm install -g @openai/codex && codex login"
         }
@@ -140,6 +140,81 @@ public enum AIProvider: String, CaseIterable, Codable, Identifiable, Sendable {
 
     // MARK: - Unified Runners
 
+    private static func temporaryWorkspace<T>(_ operation: (String) throws -> T) throws -> T {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("boe-ai-\(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        return try operation(dir.resolvingSymlinksInPath().path)
+    }
+
+    private static let runtimePaths = [
+        ".npm/_npx", ".npm/_cacache", ".cache/hyperframes", "Library/Caches/puppeteer",
+    ].map { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent($0).path }
+
+    private static var workerEnvironment: [String: String] {
+        let safe = Set(["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE"])
+        return ProcessInfo.processInfo.environment.filter { safe.contains($0.key) }
+    }
+
+    private static func requireScopedClaude(_ executable: String) throws {
+        let result = try run(executable, ["--version"], timeout: 10, environment: workerEnvironment)
+        let version = result.stdout.split(separator: " ").first?.split(separator: ".").prefix(3).compactMap { Int($0) } ?? []
+        guard result.status == 0, version.count == 3, !version.lexicographicallyPrecedes([2, 1, 314]) else {
+            throw EngineError.other("Update Claude Code to 2.1.314 or later to use workspace tools.")
+        }
+    }
+
+    private static func tomlString(_ value: String) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        return String(decoding: try encoder.encode(value), as: UTF8.self)
+    }
+
+    static func codexArguments(executable: String, workspace: String, write: Bool, output: String) throws -> [String] {
+        let workspace = URL(fileURLWithPath: workspace).resolvingSymlinksInPath().path
+        var access = [":minimal": "read"]
+        let executableDir = URL(fileURLWithPath: executable).resolvingSymlinksInPath().deletingLastPathComponent().path
+        for dir in Tools.searchDirs + [executableDir] + (write ? runtimePaths : []) {
+            access[dir] = "read"
+        }
+        access[workspace] = write ? "write" : "read"
+        access[workspace + "/.git"] = "deny"
+        access[workspace + "/.codex"] = "deny"
+        let rules = try access.sorted { $0.key < $1.key }.map {
+            "\(try tomlString($0.key))=\(try tomlString($0.value))"
+        }.joined(separator: ",")
+        return ["exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--strict-config",
+                "-c", "default_permissions=\"editor\"", "-c", "permissions.editor.filesystem={\(rules)}",
+                "-c", "permissions.editor.network.enabled=false", "-c", "approval_policy=\"never\"",
+                "-c", "web_search=\"disabled\"", "-c", "allow_login_shell=false", "-c", "mcp_servers={}",
+                "-c", "shell_environment_policy.inherit=\"core\"", "-C", workspace, "-o", output, "-"]
+    }
+
+    static func claudeArguments(hyperframes: String? = nil, readsWorkspace: Bool = false) throws -> [String] {
+        let design = hyperframes != nil
+        let tools = design ? "Bash,Read,Write,Edit,Glob,Grep" : (readsWorkspace ? "Read" : "")
+        var allow = readsWorkspace || design ? ["Read(./**)"] : []
+        if let hyperframes {
+            allow += ["Edit(./**)", "Bash(npx --yes \(hyperframes) *)", "Bash(bash review.sh)",
+                      "Bash(ls *)", "Bash(mkdir *)", "Bash(ffprobe *)", "Bash(ffmpeg *)"]
+        }
+        let settings: [String: Any] = [
+            "disableAllHooks": true,
+            "permissions": ["allow": allow, "deny": ["mcp__*", "Edit(./.git/**)", "Edit(./review.sh)"],
+                            "blockReadsOutsideWorkingDirectories": true, "blockWritesOutsideWorkingDirectories": true],
+            "sandbox": ["enabled": true, "failIfUnavailable": true, "autoAllowBashIfSandboxed": false,
+                        "allowUnsandboxedCommands": false, "excludedCommands": [],
+                        "filesystem": ["allowRead": design ? runtimePaths : [], "denyWrite": ["./.git", "./review.sh"]],
+                        "network": ["allowedDomains": []]],
+        ]
+        let config = try JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys])
+        let output = design ? ["--output-format", "stream-json", "--verbose"] : ["--output-format", "text"]
+        return ["-p", "--restricted", "--permission-mode", "dontAsk", "--tools", tools,
+                "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--disable-slash-commands",
+                "--settings", String(decoding: config, as: UTF8.self)] + output
+    }
+
     /// Runs a text-only prompt (no file/shell tools) using the chosen concrete provider.
     public static func callText(_ provider: AIProvider, prompt: String, timeout: TimeInterval = 600) throws -> String {
         switch provider {
@@ -158,9 +233,11 @@ public enum AIProvider: String, CaseIterable, Codable, Identifiable, Sendable {
             }
             let input = try encodeAntigravityInput(prompt)
             let secs = max(30, Int(timeout))
-            let r = try run(agy, ["--input-format", "stream-json", "--output-format", "stream-json",
-                                  "--disable-slash-commands", "--print-timeout", "\(secs)s"],
-                            stdin: input, timeout: timeout, cwd: NSTemporaryDirectory())
+            let r = try temporaryWorkspace { dir in
+                try run(agy, ["--input-format", "stream-json", "--output-format", "stream-json",
+                              "--mode", "default", "--sandbox", "--disable-slash-commands", "--print-timeout", "\(secs)s"],
+                        stdin: input, timeout: timeout, cwd: dir, environment: workerEnvironment)
+            }
             if let parsed = parseAntigravityStream(r.stdout) {
                 if parsed.status == "SUCCESS" { return parsed.response }
                 throw EngineError.toolFailed("Antigravity", r.status, parsed.error ?? String((r.stderr + r.stdout).suffix(800)))
@@ -175,8 +252,9 @@ public enum AIProvider: String, CaseIterable, Codable, Identifiable, Sendable {
                 throw EngineError.other("Claude Code CLI (claude) is not installed. Run: \(AIProvider.claude.installHint)")
             }
             let t0 = Date()
-            let r = try run(claude, ["-p", "--output-format", "text", "--tools", ""],
-                            stdin: prompt, timeout: timeout, cwd: NSTemporaryDirectory())
+            let r = try temporaryWorkspace { dir in
+                try run(claude, claudeArguments(), stdin: prompt, timeout: timeout, cwd: dir, environment: workerEnvironment)
+            }
             if r.status != 0, timeout > 5, Date().timeIntervalSince(t0) > timeout - 5 {
                 throw EngineError.other("Claude timed out after \(Int(timeout / 60)) minutes")
             }
@@ -191,8 +269,10 @@ public enum AIProvider: String, CaseIterable, Codable, Identifiable, Sendable {
             }
             let out = NSTemporaryDirectory() + "boe_codex_\(UUID().uuidString).txt"
             defer { try? FileManager.default.removeItem(atPath: out) }
-            let r = try run(codex, ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral", "-o", out, "-"],
-                            stdin: prompt, timeout: timeout, cwd: NSTemporaryDirectory())
+            let r = try temporaryWorkspace { dir in
+                try run(codex, codexArguments(executable: codex, workspace: dir, write: false, output: out),
+                        stdin: prompt, timeout: timeout, cwd: dir, environment: workerEnvironment)
+            }
             guard r.status == 0 else {
                 throw EngineError.toolFailed("ChatGPT", r.status, String((r.stderr + r.stdout).suffix(800)))
             }
@@ -217,8 +297,9 @@ public enum AIProvider: String, CaseIterable, Codable, Identifiable, Sendable {
 
                 case .claude:
                     guard let claude = Tools.find("claude") else { throw EngineError.toolMissing("claude") }
-                    let r = try run(claude, ["-p", "--output-format", "text", "--allowedTools", "Read", "--permission-mode", "acceptEdits"],
-                                    stdin: prompt, timeout: timeout, cwd: cwd)
+                    try requireScopedClaude(claude)
+                    let r = try run(claude, claudeArguments(readsWorkspace: true),
+                                    stdin: prompt, timeout: timeout, cwd: cwd, environment: workerEnvironment)
                     guard r.status == 0 else { throw EngineError.toolFailed("Claude", r.status, String((r.stderr + r.stdout).suffix(800))) }
                     return (p, r.stdout)
 
@@ -226,8 +307,8 @@ public enum AIProvider: String, CaseIterable, Codable, Identifiable, Sendable {
                     guard let codex = Tools.find("codex") else { throw EngineError.toolMissing("codex") }
                     let out = NSTemporaryDirectory() + "boe_codex_read_\(UUID().uuidString).txt"
                     defer { try? FileManager.default.removeItem(atPath: out) }
-                    let r = try run(codex, ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral", "-C", cwd, "-o", out, "-"],
-                                    stdin: prompt, timeout: timeout, cwd: cwd)
+                    let r = try run(codex, codexArguments(executable: codex, workspace: cwd, write: false, output: out),
+                                    stdin: prompt, timeout: timeout, cwd: cwd, environment: workerEnvironment)
                     guard r.status == 0 else { throw EngineError.toolFailed("ChatGPT", r.status, String((r.stderr + r.stdout).suffix(800))) }
                     return (p, (try? String(contentsOfFile: out, encoding: .utf8)) ?? r.stdout)
 
@@ -241,7 +322,7 @@ public enum AIProvider: String, CaseIterable, Codable, Identifiable, Sendable {
         throw EngineError.toolFailed("AI", 1, errors.joined(separator: "; "))
     }
 
-    /// Runs the motion graphics design agent inside `dir` using the chosen provider (Antigravity, Claude, or ChatGPT).
+    /// Runs the motion graphics design agent inside `dir` using Claude or ChatGPT.
     public static func runDesignAgent(prompt: String, dir: String, hyperframes: String,
                                       provider: AIProvider = .selected, timeout: TimeInterval = 1800,
                                       progress: @escaping (String) -> Void) throws -> String {
@@ -261,12 +342,10 @@ public enum AIProvider: String, CaseIterable, Codable, Identifiable, Sendable {
             guard let claude = Tools.find("claude") else {
                 throw EngineError.other("Claude Code CLI (claude) is not installed. Run: \(AIProvider.claude.installHint)")
             }
-            let allowed = ["Read", "Write", "Edit", "Glob", "Grep", "Skill",
-                           "Bash(npx --yes \(hyperframes):*)", "Bash(npx hyperframes:*)", "Bash(bash review.sh:*)",
-                           "Bash(ls:*)", "Bash(cat:*)", "Bash(mkdir:*)", "Bash(cp:*)", "Bash(ffprobe:*)", "Bash(ffmpeg:*)"]
+            try requireScopedClaude(claude)
             var final = "", failed = false
-            let r = try runStreaming(claude, ["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
-                                              "--allowedTools"] + allowed, stdin: prompt, timeout: timeout, cwd: dir) { line in
+            let r = try runStreaming(claude, claudeArguments(hyperframes: hyperframes),
+                                     stdin: prompt, timeout: timeout, cwd: dir, environment: workerEnvironment) { line in
                 guard let d = line.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
                 if o["type"] as? String == "result" {
                     final = (o["result"] as? String) ?? ""
@@ -304,8 +383,8 @@ public enum AIProvider: String, CaseIterable, Codable, Identifiable, Sendable {
             progress("Designing with ChatGPT")
             let out = NSTemporaryDirectory() + "boe_codex_gfx_\(UUID().uuidString).txt"
             defer { try? FileManager.default.removeItem(atPath: out) }
-            let r = try run(codex, ["exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "--approve-for-me", "-C", dir, "-o", out, "-"],
-                            stdin: prompt, timeout: timeout, cwd: dir)
+            let r = try run(codex, codexArguments(executable: codex, workspace: dir, write: true, output: out),
+                            stdin: prompt, timeout: timeout, cwd: dir, environment: workerEnvironment)
             guard r.status == 0 else {
                 throw EngineError.toolFailed("ChatGPT design agent", r.status, String((r.stderr + r.stdout).suffix(1500)))
             }

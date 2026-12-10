@@ -121,12 +121,13 @@ Task {
             let dest = args[3]
             var project = Project(name: a.fileName, media: [a], clips: out.plan.clips, removed: out.plan.removed, pacing: pacing)
             project.notes.append("exported by boe")
+            let otio = (dest as NSString).deletingPathExtension + ".otio"
+            try Exporter.validateDestination(otio, for: project)
             let e0 = Date()
             try await Exporter.exportMovie(project, to: dest, preset: flag("--master") ? .proResMaster : .hevcHigh) { p in
                 FileHandle.standardError.write(String(format: "\rexport %3.0f%%", p * 100).data(using: .utf8)!)
             }
             print(String(format: "\nEXPORTED %@ in %.1fs", dest, Date().timeIntervalSince(e0)))
-            let otio = (dest as NSString).deletingPathExtension + ".otio"
             try Exporter.writeOTIO(project, to: otio)
             print("TIMELINE \(otio)")
         }

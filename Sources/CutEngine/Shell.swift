@@ -96,13 +96,14 @@ public struct ShellResult {
 
 /// Runs a tool with arguments passed directly (no shell), with an optional time limit.
 @discardableResult
-public func run(_ tool: String, _ args: [String], stdin: String? = nil, timeout: TimeInterval = 0, cwd: String? = nil) throws -> ShellResult {
+public func run(_ tool: String, _ args: [String], stdin: String? = nil, timeout: TimeInterval = 0, cwd: String? = nil,
+                environment: [String: String]? = nil) throws -> ShellResult {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: tool)
     p.arguments = args
     if let cwd { p.currentDirectoryURL = URL(fileURLWithPath: cwd) }
-    var env = ProcessInfo.processInfo.environment
-    env["PATH"] = (Tools.searchDirs + [env["PATH"] ?? ""]).joined(separator: ":")
+    var env = environment ?? ProcessInfo.processInfo.environment
+    env["PATH"] = (Tools.searchDirs + env["PATH", default: ""].split(separator: ":").map(String.init)).joined(separator: ":")
     p.environment = env
 
     let outPipe = Pipe(), errPipe = Pipe()

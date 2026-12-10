@@ -2,12 +2,12 @@
 
 ## Reporting a vulnerability
 
-Please report security issues privately through GitHub:
-**Security → Report a vulnerability** on https://github.com/Ownvero/bang-on-pro
-(private vulnerability reporting). Do not open a public issue for security problems.
+Report security issues privately using **Security → Report a vulnerability** when the form is
+available. If the form is unavailable, request a private channel from an Ownvero maintainer before
+sharing technical details. [Private reporting form](https://github.com/Ownvero/bang-on-pro/security/advisories/new)
 
-Include the version or commit, steps to reproduce, and the impact you observed. We aim to
-acknowledge reports within 5 working days and to agree a disclosure date with you.
+Include the version or commit, reproduction steps, and the impact you observed. Keep report
+details private while the maintainers investigate.
 
 ## Supported versions
 
@@ -21,9 +21,11 @@ Only the latest release on the `main` branch receives security fixes.
 
 ## Security model
 
-Bang On Pro runs entirely on your Mac. AI providers are local CLIs you install; tool-using
-agents run with explicit per-tool allowlists, never with permission bypass flags. Cloud GPU export
-rents paid hardware, is experimental and off by default, and requires an hourly credit cap you approve.
+Editing, transcription, and local export run on your Mac. Optional AI and stock integrations send
+the data involved in a request to the chosen provider. Claude tool sessions use restricted
+permission settings and an explicit tool list. Codex sessions use workspace-specific filesystem
+profiles with shell networking disabled. See the release report for availability of paid Cloud GPU
+commands and the README for credential storage details.
 
 ## Handling secrets
 

@@ -100,7 +100,7 @@ struct BangOnEditorApp: App {
             CommandMenu("Export") {
                 Button("Movie — HEVC, full resolution…") { store.exportMovie(.hevcHigh) }.keyboardShortcut("e")
                 Button("Movie — ProRes 422 master…") { store.exportMovie(.proResMaster) }
-                Button("Export on Higgsfield GPU (Experimental)…") { store.openCloudGPUExport() }.keyboardShortcut("e", modifiers: [.command, .shift]).disabled(store.project == nil || !CloudGPU.experimentalEnabled)
+                Button("Higgsfield Cloud GPU Preview (Experimental)…") { store.openCloudGPUExport() }.keyboardShortcut("e", modifiers: [.command, .shift]).disabled(store.project == nil || !store.cloudGPUEnabled)
                 Divider()
                 Button("Timeline for Premiere / Resolve (XML)…") { store.exportPremiere() }
                 Button("Timeline for Resolve (OTIO)…") { store.exportTimeline() }
@@ -208,12 +208,6 @@ struct SettingsView: View {
     @State private var projectsRoot = EditorStore.projectsRoot
     @State private var sfxFolders: [String] = []
     @State private var checks: [Tools.ToolCheck] = []
-    @State private var hfKeyID = CloudGPU.apiCredentials?.keyID ?? ""
-    @State private var hfKeySecret = CloudGPU.apiCredentials?.keySecret ?? ""
-    @State private var cloudGPUEnabled = CloudGPU.experimentalEnabled
-    @State private var hfSaved = false
-    @State private var hfSettings = CloudGPU.savedSettings
-    @State private var mcpStatus = CloudGPU.checkMCPStatus()
 
     var body: some View {
         Form {
@@ -241,38 +235,8 @@ struct SettingsView: View {
                 }
             }
             Section("Cloud GPU (Higgsfield) — Experimental") {
-                Toggle("Enable experimental Cloud GPU export (rents paid GPUs and spends Higgsfield credits)", isOn: $cloudGPUEnabled)
-                    .onChange(of: cloudGPUEnabled) { _, on in CloudGPU.experimentalEnabled = on }
-                Text("Off by default. Requires Claude Code with Higgsfield MCP. You approve an hourly credit cap before each export.")
-                    .font(.caption).foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    Image(systemName: mcpStatus.hasAny ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(mcpStatus.hasAny ? .green : .orange)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Higgsfield MCP (\(CloudGPU.mcpURL))").font(.system(size: 12, weight: .medium))
-                        Text("Claude: \(mcpStatus.claudeConnected ? "Connected" : "Not connected") · Antigravity: \(mcpStatus.antigravityConfigured ? "Configured" : "Not configured") · Codex: \(mcpStatus.codexConfigured ? "Configured" : "Not configured")")
-                            .font(.system(size: 10)).foregroundStyle(.secondary)
-                    }
-                }
-                Text("GPU rental uses Higgsfield MCP OAuth — no API key needed. Credits come from your Higgsfield account.")
-                    .font(.caption).foregroundStyle(.secondary)
-                HStack {
-                    TextField("Default GPU (e.g. L40S, H100, B300)", text: $hfSettings.gpuType)
-                    TextField("Max cr/hr", value: $hfSettings.maxCreditsPerHour, format: .number).frame(width: 90)
-                }
-                Toggle("Auto-stop GPU immediately after export finishes", isOn: $hfSettings.autoStopAfterExport)
-                HStack {
-                    Button("Save GPU Defaults") { CloudGPU.saveSettings(hfSettings) }
-                    Button("Recheck MCP") { mcpStatus = CloudGPU.checkMCPStatus() }
-                }
-                Divider()
-                Text("Optional Developer API Key (open.higgsfield.ai — separate prepaid balance)").font(.caption).foregroundStyle(.secondary)
-                TextField("API Key ID (optional)", text: $hfKeyID)
-                SecureField("API Key Secret (optional)", text: $hfKeySecret)
-                HStack {
-                    Button("Save API Key") { CloudGPU.saveAPICredentials(keyID: hfKeyID, keySecret: hfKeySecret); hfSaved = true }
-                    if hfSaved { Text(CloudGPU.apiCredentials == nil ? "Removed" : "Saved").font(.caption).foregroundStyle(.secondary) }
-                }
+                Toggle("Enable local Cloud GPU bundle preview", isOn: $store.cloudGPUEnabled)
+                Text(CloudGPU.liveUnavailable).font(.caption).foregroundStyle(.secondary)
             }
             Section("Projects Folder") {
                 HStack {
@@ -297,7 +261,7 @@ struct SettingsView: View {
                 }
             }
             Section("Sound Effects Folders") {
-                Text("The built-in SFX pack is always included. Add extra local folders here (opt-in).")
+                Text("Add local folders with sound effects you have permission to use.")
                     .font(.caption).foregroundStyle(.secondary)
                 ForEach(sfxFolders.filter { $0 != SoundLibrary.packFolder }, id: \.self) { folder in
                     HStack {
@@ -337,8 +301,6 @@ struct SettingsView: View {
             projectsRoot = EditorStore.projectsRoot
             sfxFolders = SoundLibrary.cached().folders
             checks = Tools.checkEnvironment()
-            mcpStatus = CloudGPU.checkMCPStatus()
-            hfSettings = CloudGPU.savedSettings
         }
     }
 }
@@ -474,27 +436,12 @@ struct ContentView: View {
                     .help("The AI makes the full first edit: cuts, B-roll, graphics, subtitles, sound")
                 Button { store.undo() } label: { Image(systemName: "arrow.uturn.backward") }.disabled(!store.canUndo).help("Undo ⌘Z")
                 Button { store.redo() } label: { Image(systemName: "arrow.uturn.forward") }.disabled(!store.canRedo).help("Redo ⇧⌘Z")
-                if store.activeGPUSessionID != nil || !store.liveGPURentals.isEmpty {
-                    Button {
-                        store.stopCloudGPU()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Circle().fill(Color.orange).frame(width: 7, height: 7)
-                            Text("GPU Live · Stop").font(.system(size: 11, weight: .semibold))
-                        }
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.red.opacity(0.22)))
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.red.opacity(0.6), lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Stop running Higgsfield GPU box immediately to halt billing")
-                }
                 Menu {
                     Button("Movie — HEVC, full resolution") { store.exportMovie(.hevcHigh) }
                     Button("Movie — ProRes 422 master") { store.exportMovie(.proResMaster) }
                     Divider()
-                    Button("Export on Higgsfield GPU (Experimental)…") { store.openCloudGPUExport() }
-                        .disabled(!CloudGPU.experimentalEnabled)
+                    Button("Higgsfield Cloud GPU Preview (Experimental)…") { store.openCloudGPUExport() }
+                        .disabled(!store.cloudGPUEnabled)
                     Divider()
                     Button("Timeline for Premiere / Resolve (XML)") { store.exportPremiere() }
                     Button("Timeline for Resolve (OTIO)") { store.exportTimeline() }
@@ -713,157 +660,38 @@ struct TransformBoxOverlay: View {
     }
 }
 
-/// Higgsfield Cloud GPU Export sheet: inspect render bundle, fetch live GPU pricing (free), approve hourly cap,
-/// rent & render with NVIDIA NVENC, and auto-stop the box as soon as the finished video downloads.
+/// Optional local preview of the experimental Higgsfield render bundle.
 struct CloudGPUExportSheet: View {
     @ObservedObject var store: EditorStore
     @Environment(\.dismiss) private var dismiss
     @State private var preset: Exporter.Preset = .hevcHigh
-    @State private var settings = CloudGPU.savedSettings
-    @State private var mcpStatus = CloudGPU.checkMCPStatus()
-
-    private var presetChoices: [(Exporter.Preset, String)] {
-        [(.hevcHigh, "HEVC (NVENC GPU)"), (.h264High, "H.264 (NVENC GPU)"), (.proResMaster, "ProRes 422 Master")]
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Export on Higgsfield GPU").font(.title3.bold())
-                    Text("Rent an on-demand NVIDIA GPU via Higgsfield MCP, render with NVENC, download, and auto-stop.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button { dismiss() } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                    .buttonStyle(.plain)
+            Text("Higgsfield Cloud GPU Preview").font(.title3.bold())
+            Text(CloudGPU.liveUnavailable).font(.caption).foregroundStyle(.secondary)
+
+            Picker("Output Codec", selection: $preset) {
+                Text("HEVC (NVENC GPU)").tag(Exporter.Preset.hevcHigh)
+                Text("H.264 (NVENC GPU)").tag(Exporter.Preset.h264High)
+                Text("ProRes 422 Master").tag(Exporter.Preset.proResMaster)
             }
+            .onChange(of: preset) { _, next in store.prepareCloudBundlePreview(preset: next) }
 
-            // MCP connection banner
-            HStack(spacing: 8) {
-                Image(systemName: mcpStatus.hasAny ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(mcpStatus.hasAny ? .green : .orange)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(mcpStatus.hasAny ? "Higgsfield MCP Connected (OAuth — no API key needed)" : "Higgsfield MCP Not Detected")
-                        .font(.system(size: 12, weight: .semibold))
-                    Text("Claude: \(mcpStatus.claudeConnected ? "Ready" : "Off") · Antigravity: \(mcpStatus.antigravityConfigured ? "Configured" : "Off") · Codex: \(mcpStatus.codexConfigured ? "Configured" : "Off")")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Load Live GPUs") { store.refreshCloudGPUs() }
-                    .controlSize(.small)
-                    .disabled(store.cloudGPUBusy)
-                    .help("Free read-only query of available Higgsfield GPUs and credit pricing")
-            }
-            .padding(10)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.05)))
-
-            // Pre-flight bundle summary
-            if let b = store.cloudBundleSummary {
-                HStack(spacing: 10) {
-                    Image(systemName: "film.stack").foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Render bundle ready: \(b.files.count) media file\(b.files.count == 1 ? "" : "s") · \(ByteCountFormatter.string(fromByteCount: b.totalBytes, countStyle: .file))")
-                            .font(.system(size: 12, weight: .medium))
-                        Text("Media already cached in \(b.remoteWorkspaceDir)/media is skipped on re-exports.")
-                            .font(.caption2).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Show Script") {
-                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: b.scriptPath)])
-                    }
-                    .controlSize(.small)
-                }
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.04)))
-            }
-
-            Form {
-                Picker("Output Codec", selection: $preset) {
-                    Text("HEVC (NVENC GPU)").tag(Exporter.Preset.hevcHigh)
-                    Text("H.264 (NVENC GPU)").tag(Exporter.Preset.h264High)
-                    Text("ProRes 422 Master").tag(Exporter.Preset.proResMaster)
-                }
-                .onChange(of: preset) { _, next in store.prepareCloudBundlePreview(preset: next) }
-
-                if !store.cloudGPUs.isEmpty {
-                    Picker("GPU Tier", selection: $settings.gpuType) {
-                        ForEach(store.cloudGPUs) { g in
-                            Text(g.label).tag(g.gpuType)
-                        }
-                    }
-                    .onChange(of: settings.gpuType) { _, next in
-                        if let g = store.cloudGPUs.first(where: { $0.gpuType == next }), g.creditsPerHour > 0 {
-                            settings.maxCreditsPerHour = ceil(g.creditsPerHour * 1.1)
-                        }
-                    }
-                } else {
-                    TextField("GPU Type (e.g. L40S, H100, B200, B300)", text: $settings.gpuType)
-                }
-
-                if !store.liveGPURentals.isEmpty {
-                    Picker("Live GPU Session", selection: Binding(
-                        get: { settings.reuseSessionID ?? "" },
-                        set: { settings.reuseSessionID = $0.isEmpty ? nil : $0 }
-                    )) {
-                        Text("Rent a fresh GPU box").tag("")
-                        ForEach(store.liveGPURentals) { r in
-                            Text("Reuse \(r.gpuType) (\(r.sessionID.prefix(8))… · \(r.status))").tag(r.sessionID)
-                        }
-                    }
-                }
-
-                HStack {
-                    Text("Max Credits / Hour Cap")
-                    Spacer()
-                    TextField("50", value: $settings.maxCreditsPerHour, format: .number)
-                        .frame(width: 80).multilineTextAlignment(.trailing)
-                    Text("cr/hr").font(.caption).foregroundStyle(.secondary)
-                }
-
-                Stepper("Auto-pause idle safeguard: \(settings.autoPauseMinutes) min",
-                        value: $settings.autoPauseMinutes, in: 5...60, step: 5)
-
-                Toggle("Auto-stop GPU immediately after export finishes", isOn: $settings.autoStopAfterExport)
-            }
-            .formStyle(.grouped)
-            .frame(height: 245)
-
-            if !store.cloudGPUStatus.isEmpty || store.cloudGPUBusy {
-                HStack(spacing: 8) {
-                    if store.cloudGPUBusy { ProgressView().controlSize(.small) }
-                    Text(store.cloudGPUStatus).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                    Spacer()
+            if let bundle = store.cloudBundleSummary {
+                Text("Render bundle references \(bundle.files.count) local files · \(ByteCountFormatter.string(fromByteCount: bundle.totalBytes, countStyle: .file))")
+                    .font(.caption)
+                Button("Show Script") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: bundle.scriptPath)])
                 }
             }
 
             HStack {
-                if let sid = store.activeGPUSessionID ?? store.liveGPURentals.first?.sessionID {
-                    Button(role: .destructive) {
-                        store.stopCloudGPU(sessionID: sid)
-                    } label: {
-                        Label("Stop Running GPU", systemImage: "stop.circle.fill")
-                    }
-                    .disabled(store.cloudGPUBusy)
-                }
                 Spacer()
                 Button("Close") { dismiss() }
-                Button {
-                    store.startCloudGPUExport(preset: preset, settings: settings)
-                } label: {
-                    Label(settings.reuseSessionID == nil ? "Rent GPU & Export…" : "Render on Live GPU…",
-                          systemImage: "bolt.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(store.cloudGPUBusy || !mcpStatus.hasAny || settings.gpuType.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
         .padding(18)
-        .frame(width: 560)
-        .onAppear {
-            mcpStatus = CloudGPU.checkMCPStatus()
-            settings = CloudGPU.savedSettings
-            store.prepareCloudBundlePreview(preset: preset)
-        }
+        .frame(width: 510)
     }
 }

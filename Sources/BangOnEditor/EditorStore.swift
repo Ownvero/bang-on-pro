@@ -29,12 +29,10 @@ final class EditorStore: ObservableObject {
     @Published var showCaptions = false
     @Published var showVersions = false
     @Published var showColor = false
+    @Published var cloudGPUEnabled = CloudGPU.experimentalEnabled {
+        didSet { CloudGPU.experimentalEnabled = cloudGPUEnabled }
+    }
     @Published var showCloudGPUExport = false
-    @Published var cloudGPUs: [CloudGPU.GPUOption] = []
-    @Published var liveGPURentals: [CloudGPU.RentalSession] = []
-    @Published var activeGPUSessionID: String?
-    @Published var cloudGPUBusy = false
-    @Published var cloudGPUStatus = ""
     @Published var cloudBundleSummary: CloudGPU.RenderBundle?
     /// Plain subtitle cues for the preview (the export burns in the same ones).
     @Published var subtitleCues: [Captions.Cue] = []
@@ -808,7 +806,7 @@ final class EditorStore: ObservableObject {
     var liveGraphicIDs: Set<String> {
         guard liveGraphics, let p = project, !p.mutedTracks.contains("G"), let dir = projectDir, GraphicStudio.runtimeScript() != nil else { return [] }
         // Card graphics play inside the composition (the speaker box is drawn over them), not as live pages.
-        return Set(p.graphics.filter { !$0.captions && $0.layout != "card" && FileManager.default.fileExists(atPath: GraphicStudio.folder(dir, $0.id) + "/index.html")
+        return Set(p.graphics.filter { !$0.captions && $0.layout != "card" && GraphicStudio.graphicFile(dir, id: $0.id, relative: "index.html") != nil
             && ($0.status == .ready || $0.needsRender == true) }.map(\.id))
     }
 
@@ -877,10 +875,13 @@ final class EditorStore: ObservableObject {
     /// Renders the graphics changed by hand, before an export.
     func renderChangedGraphics() async {
         guard let dir = projectDir, let p = project else { return }
+        let file = projectFile
         for g in p.graphics where g.needsRender == true {
             status = "Rendering “\(g.label)” with your changes…"
-            if let r = try? await GraphicStudio.rerender(g, projectDir: dir), let i = project?.graphics.firstIndex(where: { $0.id == g.id }) {
-                project?.graphics[i] = r
+            let rendered = try? await GraphicStudio.rerender(g, projectDir: dir)
+            guard projectDir == dir, projectFile == file else { return }
+            if let rendered, let i = project?.graphics.firstIndex(where: { $0.id == g.id }) {
+                project?.graphics[i] = rendered
             }
         }
         save()
@@ -940,17 +941,21 @@ final class EditorStore: ObservableObject {
         panel.nameFieldStringValue = "\(p.name).xml"
         if let dir = projectDir { panel.directoryURL = URL(fileURLWithPath: dir) }
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        let file = projectFile
+        let dir = projectDir
         Task {
             await renderChangedGraphics()
-            guard let p = self.project else { return }
+            guard projectFile == file, projectDir == dir, let p = project else { return }
             do {
+                let srt = url.deletingPathExtension().appendingPathExtension("srt")
+                if p.subtitles != nil { try Exporter.validateDestination(srt.path, for: p) }
                 try PremiereXML.write(p, to: url.path)
-                if p.subtitles != nil {
-                    try? Captions.srt(Captions.subtitleCues(p, self.analyses)).write(to: url.deletingPathExtension().appendingPathExtension("srt"), atomically: true, encoding: .utf8)
-                }
-                self.status = "Saved for Premiere: \(url.lastPathComponent). In Premiere: File → Import."
+                status = "Saved for Premiere: \(url.lastPathComponent). In Premiere: File → Import."
                 NSWorkspace.shared.activateFileViewerSelecting([url])
-            } catch { self.errorMessage = error.localizedDescription }
+                if p.subtitles != nil {
+                    try Exporter.writeCaptions(Captions.subtitleCues(p, analyses), to: srt.path, for: p)
+                }
+            } catch { errorMessage = error.localizedDescription }
         }
     }
 
@@ -981,8 +986,9 @@ final class EditorStore: ObservableObject {
     /// Switches a graphic to an earlier (or later) rendered version, without designing anything.
     func useGraphicVersion(_ v: Int) {
         guard let g = selectedGraphic, let dir = projectDir else { return }
-        let movie = GraphicStudio.folder(dir, g.id) + "/renders/v\(v).mov"
-        guard FileManager.default.fileExists(atPath: movie) else { status = "Version \(v)'s render is missing."; return }
+        guard let movie = GraphicStudio.graphicFile(dir, id: g.id, relative: "renders/v\(v).mov")?.path else {
+            status = "Version \(v)'s render is missing."; return
+        }
         graphicsChange("Using version \(v) of “\(g.label)”. ⌘Z to undo.") { p in
             if let i = p.graphics.firstIndex(where: { $0.id == g.id }) {
                 p.graphics[i].version = v; p.graphics[i].movie = movie; p.graphics[i].status = .ready
@@ -1164,8 +1170,9 @@ final class EditorStore: ObservableObject {
     }
 
     func revealGraphicFiles() {
-        guard let g = selectedGraphic, let dir = projectDir else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: GraphicStudio.folder(dir, g.id) + "/index.html")])
+        guard let g = selectedGraphic, let dir = projectDir,
+              let file = GraphicStudio.graphicFile(dir, id: g.id, relative: "index.html") else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([file])
     }
 
     /// Graphics being designed now, and the step each is on.
@@ -1642,25 +1649,35 @@ final class EditorStore: ObservableObject {
         exportProgress = 0
         status = "Exporting \(preset.label)…"
         let started = Date()
+        let file = projectFile
+        let dir = projectDir
         Task {
+            defer { exportProgress = nil }
             do {
-                await self.renderChangedGraphics()
-                let p = self.project ?? p
-                let an = self.analyses
+                await renderChangedGraphics()
+                guard projectFile == file, projectDir == dir, let p = project else { return }
+                let an = analyses
                 let cues = Captions.subtitleCues(p, an)
+                let srt = url.deletingPathExtension().appendingPathExtension("srt")
+                try Exporter.validateDestination(srt.path, for: p)
                 let note = try await Exporter.exportMovie(p, to: url.path, preset: preset, speech: Sound.speech(p, an),
                                                           subtitles: p.subtitles == nil ? [] : cues) { f in
                     Task { @MainActor in self.exportProgress = f }
                 }
                 // A captions file beside the movie, for YouTube or any player.
-                let srt = url.deletingPathExtension().appendingPathExtension("srt")
-                try? Captions.srt(cues).write(to: srt, atomically: true, encoding: .utf8)
-                if let dir = self.projectDir { GraphicLibrary.keep(p, projectDir: dir) }
-                status = String(format: "Exported %@ (+ captions .srt) in %.0fs", url.lastPathComponent, Date().timeIntervalSince(started))
+                let captionsStatus: String
+                do {
+                    try Exporter.writeCaptions(cues, to: srt.path, for: p)
+                    captionsStatus = " (+ captions .srt)"
+                } catch {
+                    captionsStatus = " (captions could not be saved)"
+                    errorMessage = error.localizedDescription
+                }
+                if let dir { GraphicLibrary.keep(p, projectDir: dir) }
+                status = String(format: "Exported %@%@ in %.0fs", url.lastPathComponent, captionsStatus, Date().timeIntervalSince(started))
                     + (note.map { " — " + $0 } ?? "")
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             } catch { errorMessage = error.localizedDescription; status = "Export failed" }
-            exportProgress = nil
         }
     }
 
@@ -1679,117 +1696,19 @@ final class EditorStore: ObservableObject {
     // MARK: - Higgsfield Cloud GPU Export
 
     func openCloudGPUExport() {
-        guard project != nil, CloudGPU.experimentalEnabled else { return }
+        guard project != nil, cloudGPUEnabled else { return }
         prepareCloudBundlePreview(preset: .hevcHigh)
         showCloudGPUExport = true
     }
 
     func prepareCloudBundlePreview(preset: Exporter.Preset) {
-        guard let p = project, let dir = projectDir else { return }
+        cloudBundleSummary = nil
+        guard cloudGPUEnabled, let p = project, let dir = projectDir else { return }
         let cues = p.subtitles == nil ? [] : Captions.subtitleCues(p, analyses)
-        cloudBundleSummary = try? CloudGPU.prepareBundle(project: p, preset: preset, subtitles: cues, bundleDir: dir + "/cloud-export")
-    }
-
-    /// Free read-only lookup of Higgsfield rentable GPUs + currently live boxes.
-    func refreshCloudGPUs() {
-        guard !cloudGPUBusy else { return }
-        cloudGPUBusy = true
-        cloudGPUStatus = "Fetching live Higgsfield GPUs & pricing…"
-        Task.detached(priority: .userInitiated) {
-            let gpus = (try? CloudGPU.listGPUs()) ?? []
-            let live = (try? CloudGPU.listLiveRentals()) ?? []
-            await MainActor.run {
-                self.cloudGPUs = gpus
-                self.liveGPURentals = live
-                if self.activeGPUSessionID == nil { self.activeGPUSessionID = live.first?.sessionID }
-                self.cloudGPUBusy = false
-                if gpus.isEmpty {
-                    self.cloudGPUStatus = "Couldn't read Higgsfield GPUs — check that Higgsfield MCP is connected & signed in."
-                } else {
-                    self.cloudGPUStatus = "Found \(gpus.count) GPU tiers" + (live.isEmpty ? "" : " · \(live.count) live box")
-                }
-            }
-        }
-    }
-
-    /// Immediately stops a rented Higgsfield GPU box to halt billing.
-    func stopCloudGPU(sessionID: String? = nil) {
-        guard let sid = sessionID ?? activeGPUSessionID ?? liveGPURentals.first?.sessionID else { return }
-        cloudGPUBusy = true
-        cloudGPUStatus = "Stopping Higgsfield GPU (\(sid.prefix(8))…)…"
-        status = cloudGPUStatus
-        Task.detached(priority: .userInitiated) {
-            let res = Result { try CloudGPU.stopRental(sessionID: sid) }
-            let live = (try? CloudGPU.listLiveRentals()) ?? []
-            await MainActor.run {
-                self.cloudGPUBusy = false
-                self.liveGPURentals = live
-                if self.activeGPUSessionID == sid { self.activeGPUSessionID = live.first?.sessionID }
-                switch res {
-                case .success:
-                    self.cloudGPUStatus = "GPU stopped — billing halted."
-                    self.status = "Higgsfield GPU stopped"
-                case .failure(let e):
-                    self.cloudGPUStatus = "Stop failed: \(e.localizedDescription)"
-                    self.errorMessage = e.localizedDescription
-                }
-            }
-        }
-    }
-
-    /// Runs the user-approved Higgsfield Cloud GPU export and downloads the finished file to disk.
-    func startCloudGPUExport(preset: Exporter.Preset, settings: CloudGPU.ExportSettings) {
-        guard let p = project, let dir = projectDir, !cloudGPUBusy else { return }
-        CloudGPU.saveSettings(settings)
-        let panel = NSSavePanel()
-        let ext = preset == .proResMaster ? "mov" : "mp4"
-        panel.nameFieldStringValue = "\(p.name) gpu.\(ext)"
-        panel.allowedContentTypes = [preset == .proResMaster ? .quickTimeMovie : .mpeg4Movie]
-        panel.directoryURL = URL(fileURLWithPath: dir)
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-
-        cloudGPUBusy = true
-        cloudGPUStatus = "Starting Higgsfield \(settings.gpuType) GPU export…"
-        status = cloudGPUStatus
-        let started = Date()
-        let cues = p.subtitles == nil ? [] : Captions.subtitleCues(p, analyses)
-        let snapshot = p
-        let outPath = url.path
-
-        Task.detached(priority: .userInitiated) {
-            let res = Result {
-                try CloudGPU.exportOnHiggsfield(
-                    project: snapshot, preset: preset, subtitles: cues, projectDir: dir,
-                    outputPath: outPath, settings: settings,
-                    onSessionID: { sid in
-                        Task { @MainActor in self.activeGPUSessionID = sid }
-                    },
-                    progress: { msg in
-                        Task { @MainActor in
-                            self.cloudGPUStatus = msg
-                            self.status = msg
-                        }
-                    }
-                )
-            }
-            let live = (try? CloudGPU.listLiveRentals()) ?? []
-            await MainActor.run {
-                self.cloudGPUBusy = false
-                self.liveGPURentals = live
-                if settings.autoStopAfterExport && live.isEmpty { self.activeGPUSessionID = nil }
-                switch res {
-                case .success(let summary):
-                    self.cloudGPUStatus = String(format: "GPU export done in %.0fs — %@", Date().timeIntervalSince(started), summary)
-                    self.status = String(format: "Exported on Higgsfield GPU in %.0fs", Date().timeIntervalSince(started))
-                    if FileManager.default.fileExists(atPath: outPath) {
-                        NSWorkspace.shared.activateFileViewerSelecting([url])
-                    }
-                case .failure(let e):
-                    self.cloudGPUStatus = "GPU export failed: \(e.localizedDescription)"
-                    self.errorMessage = e.localizedDescription
-                    self.status = "Cloud GPU export failed"
-                }
-            }
+        do {
+            cloudBundleSummary = try CloudGPU.prepareBundle(project: p, preset: preset, subtitles: cues, bundleDir: dir + "/cloud-export")
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 

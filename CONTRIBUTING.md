@@ -14,7 +14,7 @@ released under the same licence.
 swift build -c release && swift test
 ```
 
-All checks must pass before a pull request is reviewed.
+Run the applicable checks locally and include results and any environment limitations in the pull request.
 
 ## Pull requests
 

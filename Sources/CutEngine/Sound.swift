@@ -139,11 +139,12 @@ public enum Sound {
         let ffmpeg = try Tools.require("ffmpeg")
         let filter = String(format: "loudnorm=I=%.1f:TP=%.1f:LRA=11", lufs, truePeak)
         let first = try run(ffmpeg, ["-hide_banner", "-nostats", "-i", path, "-af", filter + ":print_format=json", "-vn", "-f", "null", "-"], timeout: 1800)
-        guard let s = first.stderr.range(of: "{", options: .backwards), let e = first.stderr.range(of: "}", options: .backwards),
+        guard first.status == 0, let s = first.stderr.range(of: "{", options: .backwards), let e = first.stderr.range(of: "}", options: .backwards),
               let m = try? JSONSerialization.jsonObject(with: Data(first.stderr[s.lowerBound...e.lowerBound].utf8)) as? [String: String],
               let ii = m["input_i"], let tp = m["input_tp"], let lra = m["input_lra"], let th = m["input_thresh"], let off = m["target_offset"] else {
             throw EngineError.other("Couldn't measure the loudness")
         }
+        if ii == "-inf" { return "Loudness unchanged (silent audio)" }
         let second = filter + ":measured_I=\(ii):measured_TP=\(tp):measured_LRA=\(lra):measured_thresh=\(th):offset=\(off):linear=true"
         let ext = (path as NSString).pathExtension.lowercased()
         let tmp = (path as NSString).deletingPathExtension + ".loud." + ext

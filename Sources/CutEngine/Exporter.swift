@@ -1,4 +1,5 @@
 import AVFoundation
+import Darwin
 import QuartzCore
 import Foundation
 
@@ -99,6 +100,9 @@ public enum CompositionBuilder {
         var sources: [AVURLAsset] = []
         func tracks(_ asset: MediaAsset) async throws -> (AVAssetTrack?, AVAssetTrack?, CGAffineTransform, CGSize) {
             if let c = cache[asset.id] { return c }
+            guard FileManager.default.fileExists(atPath: asset.path) else {
+                throw EngineError.badMedia("File not found: \(asset.path)")
+            }
             let av = AVURLAsset(url: URL(fileURLWithPath: asset.path), options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
             var v = try await av.loadTracks(withMediaType: .video).first
             if proxies, let px = project.proxies[asset.id], FileManager.default.fileExists(atPath: px) {
@@ -366,6 +370,33 @@ public enum Exporter {
         }
     }
 
+    /// Rejects output paths that resolve to an original project asset, including filesystem aliases.
+    public static func validateDestination(_ path: String, for project: Project) throws {
+        func identity(_ url: URL) -> NSObject? {
+            (try? url.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier) as? NSObject
+        }
+        let output = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
+        let outputIdentity = identity(output)
+        var sources = project.media.map(\.path)
+        sources.append(contentsOf: project.soundFiles.map(\.path))
+        sources.append(contentsOf: project.sounds.map(\.path))
+        sources.append(contentsOf: project.graphics.compactMap(\.movie))
+        sources.append(contentsOf: project.graphics.flatMap { $0.files ?? [] })
+        sources.append(contentsOf: project.proxies.values)
+        sources.append(contentsOf: [project.brand.logo, project.grade.lut].compactMap { $0 })
+        for path in Set(sources) {
+            let source = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
+            if source.path == output.path || outputIdentity.map({ $0.isEqual(identity(source)) }) == true {
+                throw EngineError.badMedia("Choose an export destination separate from your source media.")
+            }
+        }
+    }
+
+    public static func writeCaptions(_ cues: [Captions.Cue], to path: String, for project: Project) throws {
+        try validateDestination(path, for: project)
+        try Captions.srt(cues).write(toFile: path, atomically: true, encoding: .utf8)
+    }
+
     /// Renders the timeline at the source's own resolution and frame rate.
     /// Renders the edit. With `speech`, music ducks under the voices; then the file is brought to the
     /// project's loudness target (if set). Returns a note on the loudness pass.
@@ -373,6 +404,15 @@ public enum Exporter {
     public static func exportMovie(_ project: Project, to path: String, preset: Preset, speech: [ClosedRange<Double>] = [],
                                    subtitles cues: [Captions.Cue] = [],
                                    progress: @escaping (Float) -> Void) async throws -> String? {
+        try validateDestination(path, for: project)
+        let url = URL(fileURLWithPath: path)
+        let ext = url.pathExtension.lowercased()
+        let fileType: AVFileType
+        switch ext {
+        case "mov": fileType = .mov
+        case "mp4" where preset != .proResMaster: fileType = .mp4
+        default: throw EngineError.other("Choose a .mov destination, or .mp4 for a HEVC or H.264 export.")
+        }
         // Plain subtitles are drawn into the frame by the compositor (Core Animation burn-in turns frames white here).
         var burn: SubtitleBurn?
         if let style = project.subtitles, !cues.isEmpty {
@@ -393,22 +433,43 @@ public enum Exporter {
                   "comp", built.composition.duration.seconds, "last", vc.instructions.last.map { $0.timeRange.end.seconds } ?? -1,
                   "tracks", built.composition.tracks.map { "\($0.trackID):\($0.mediaType.rawValue):\($0.timeRange.end.seconds)" })
         }
-        let url = URL(fileURLWithPath: path)
-        try? FileManager.default.removeItem(at: url)
+        let staging = url.deletingLastPathComponent().appendingPathComponent(".bangon-export-\(UUID().uuidString)", isDirectory: true)
+        let fm = FileManager.default
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: staging) }
+        let stagedMovie = staging.appendingPathComponent("movie.\(ext)")
         try await ExportQueue.run(progress: progress) {
             guard let session = AVAssetExportSession(asset: built.composition, presetName: preset.avPreset) else {
                 throw EngineError.other("This Mac can't export with \(preset.label)")
             }
+            guard session.supportedFileTypes.contains(fileType) else {
+                throw EngineError.other("This Mac cannot export \(preset.label) to a .\(ext) file.")
+            }
             session.audioMix = built.audioMix
             session.videoComposition = vc
-            session.outputURL = url
-            session.outputFileType = .mov
+            session.outputURL = stagedMovie
+            session.outputFileType = fileType
             session.shouldOptimizeForNetworkUse = false
             return session
         }
         withExtendedLifetime(built.sources) {}
-        if let lufs = project.mix.loudness { return try Sound.normalize(path, lufs: lufs, truePeak: project.mix.truePeak) }
-        return nil
+        let audio = try await AVURLAsset(url: stagedMovie).loadTracks(withMediaType: .audio)
+        var note: String?
+        if let lufs = project.mix.loudness, !audio.isEmpty {
+            note = try Sound.normalize(stagedMovie.path, lufs: lufs, truePeak: project.mix.truePeak)
+        }
+        let output = AVURLAsset(url: stagedMovie)
+        let video = try await output.loadTracks(withMediaType: .video)
+        let seconds = try await output.load(.duration).seconds
+        guard !video.isEmpty, seconds.isFinite, seconds > 0, try await output.load(.isPlayable) else {
+            throw EngineError.badMedia("Export produced an invalid movie.")
+        }
+        try validateDestination(path, for: project)
+        // Both paths share a filesystem. Rename replaces the old export only after validation succeeds.
+        guard rename(stagedMovie.path, url.path) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: path])
+        }
+        return note
     }
 
     // MARK: - OpenTimelineIO
@@ -416,6 +477,7 @@ public enum Exporter {
     /// Writes the edit as an OpenTimelineIO timeline (opens in DaVinci Resolve; Premiere via its OTIO importer).
     /// Source ranges use the camera's own timecode so the clips relink to the original files.
     public static func writeOTIO(_ project: Project, to path: String) throws {
+        try validateDestination(path, for: project)
         func rt(_ frames: Double, _ rate: Double) -> [String: Any] {
             ["OTIO_SCHEMA": "RationalTime.1", "rate": rate, "value": frames]
         }
@@ -448,8 +510,11 @@ public enum Exporter {
         // V1: pictures cut at the edit points, with gaps and dissolves where asked for.
         var v1: [[String: Any]] = []
         for (i, pc) in ps.enumerated() {
-            guard let a = project.asset(pc.clip.videoAsset) else { continue }
             if pc.clip.gap > 0.01 { v1.append(gap(pc.clip.gap)) }
+            guard let a = project.asset(pc.clip.videoAsset), !a.isAudioOnly else {
+                v1.append(gap(pc.clip.duration))
+                continue
+            }
             if pc.dissolveIn > 0 {
                 let half = rt((pc.dissolveIn / 2 / a.frameDuration).rounded(), a.fps)
                 v1.append(["OTIO_SCHEMA": "Transition.1", "name": "Cross Dissolve", "transition_type": "SMPTE_Dissolve",
@@ -457,51 +522,87 @@ public enum Exporter {
             }
             v1.append(clipItem(a, name: "\(a.fileName) \(i + 1)", from: pc.clip.videoStart, length: pc.clip.duration, id: pc.clip.id))
         }
-        // A1: sound edges moved for J and L cuts, with matching gaps.
+        // A1: retain timeline placement even when a picture has no dialogue track.
         var a1: [[String: Any]] = []
+        var audioEnd = 0.0
         for (i, pc) in ps.enumerated() {
-            guard let a = project.asset(pc.clip.assetId) else { continue }
-            if pc.clip.gap > 0.01 { a1.append(gap(pc.clip.gap)) }
+            guard let a = project.asset(pc.clip.assetId), a.hasAudio, pc.audioTo > pc.audioFrom else { continue }
+            if pc.audioFrom > audioEnd + 1e-6 { a1.append(gap(pc.audioFrom - audioEnd)) }
             a1.append(clipItem(a, name: "\(a.fileName) \(i + 1)", from: pc.clip.srcIn - pc.leadIn,
                                length: pc.audioTo - pc.audioFrom, id: pc.clip.id))
+            audioEnd = pc.audioTo
         }
-        // V2: B-roll, with gaps between.
-        var v2: [[String: Any]] = [], t = 0.0
-        for (o, start) in project.placedOverlays.sorted(by: { $0.start < $1.start }) {
-            guard let a = project.asset(o.assetId), start >= t else { continue }
-            if start > t { v2.append(gap(start - t)) }
-            let len = min(o.duration, project.duration - start)
-            v2.append(clipItem(a, name: a.fileName, from: o.srcIn, length: len, id: o.id))
-            t = start + len
+        if project.duration > audioEnd + 1e-6 { a1.append(gap(project.duration - audioEnd)) }
+
+        struct Lane {
+            var items: [[String: Any]] = []
+            var end = 0.0
+        }
+        func insert(_ item: [String: Any], start: Double, length: Double, into lanes: inout [Lane]) {
+            let i = lanes.firstIndex { $0.end <= start + 1e-6 } ?? lanes.count
+            if i == lanes.count { lanes.append(Lane()) }
+            if start > lanes[i].end + 1e-6 { lanes[i].items.append(gap(start - lanes[i].end)) }
+            lanes[i].items.append(item)
+            lanes[i].end = start + length
+        }
+
+        // B-roll retains every occupied video track and moves overlaps onto adjacent lanes.
+        var bRollLanes: [Int: [Lane]] = [:]
+        for (overlay, start) in project.placedOverlays.sorted(by: { $0.start < $1.start }) {
+            guard let source = project.asset(overlay.assetId) else { continue }
+            let len = min(overlay.duration, project.duration - start)
+            guard len > 0 else { continue }
+            let item = clipItem(source, name: source.fileName, from: overlay.srcIn, length: len, id: overlay.id)
+            insert(item, start: start, length: len, into: &bRollLanes[overlay.videoTrack, default: []])
         }
         // Markers on V1, at their place in the edit.
-        var markers: [[String: Any]] = project.markers.compactMap { m in
+        let markers: [[String: Any]] = project.markers.compactMap { m in
             project.timelineTime(asset: m.assetId, source: m.source).map { at in
                 ["OTIO_SCHEMA": "Marker.2", "name": m.note, "color": "RED", "comment": m.note, "metadata": [:] as [String: Any],
                  "marked_range": ["OTIO_SCHEMA": "TimeRange.1", "start_time": rt((at * rate0).rounded(), rate0), "duration": rt(0, rate0)]]
             }
         }
-        // V3+: graphics as their ProRes 4444 renders (transparent), so Resolve and Premiere get the real thing.
-        var gLanes: [(items: [[String: Any]], end: Double)] = []
+        // Graphics above B-roll are relinked to their transparent ProRes renders.
+        var gLanes: [Lane] = []
         for (g, start) in project.placedGraphics.sorted(by: { $0.start < $1.start }) {
             guard g.status == .ready, let path = g.movie else { continue }
             let len = min(g.duration, project.duration - start)
+            guard len > 0 else { continue }
             let a = MediaAsset(id: g.id, path: path, duration: g.duration, fpsNum: GraphicStudio.fps, fpsDen: 1,
                                width: Int(project.graphicSize.width), height: Int(project.graphicSize.height),
                                hasAudio: false, startTimecodeFrames: nil, startTimecode: nil)
-            let lane = gLanes.firstIndex { $0.end <= start + 1e-6 } ?? { gLanes.append(([], 0)); return gLanes.count - 1 }()
-            if start > gLanes[lane].end { gLanes[lane].items.append(gap(start - gLanes[lane].end)) }
-            gLanes[lane].items.append(clipItem(a, name: g.label, from: 0, length: len, id: g.id))
-            gLanes[lane].end = start + len
+            let item = clipItem(a, name: g.label, from: 0, length: len, id: g.id)
+            insert(item, start: start, length: len, into: &gLanes)
+        }
+        var soundLanes: [Lane] = []
+        for (sound, start) in project.placedSounds.sorted(by: { $0.start < $1.start }) {
+            let len = min(sound.duration, project.duration - start)
+            guard len > 0 else { continue }
+            let sourceLength = project.soundFiles.first { $0.path == sound.path }?.duration ?? sound.srcIn + sound.duration
+            let a = MediaAsset(id: sound.id, path: sound.path, duration: sourceLength, fpsNum: 48000, fpsDen: 1,
+                               width: 0, height: 0, hasAudio: true, startTimecodeFrames: nil, startTimecode: nil)
+            let item = clipItem(a, name: sound.name, from: sound.srcIn, length: len, id: sound.id)
+            insert(item, start: start, length: len, into: &soundLanes)
         }
         func track(_ name: String, _ kind: String, _ children: [[String: Any]], markers: [[String: Any]] = []) -> [String: Any] {
             ["OTIO_SCHEMA": "Track.1", "name": name, "kind": kind, "children": children,
              "effects": [] as [Any], "markers": markers, "enabled": true, "metadata": [:] as [String: Any], "source_range": NSNull()]
         }
         var tracks = [track("V1", "Video", v1, markers: markers)]
-        if !v2.isEmpty || !gLanes.isEmpty { tracks.append(track("V2", "Video", v2.isEmpty ? [gap(0.04)] : v2)) }
-        for (i, l) in gLanes.enumerated() { tracks.append(track("V\(3 + i) Graphics", "Video", l.items)) }
+        let highestBRoll = bRollLanes.keys.max() ?? 2
+        if !bRollLanes.isEmpty || !gLanes.isEmpty {
+            let videoTracks = Array(2...min(highestBRoll, 5)) + bRollLanes.keys.filter { $0 > 5 }.sorted()
+            for k in videoTracks {
+                let lanes = bRollLanes[k] ?? [Lane(items: [gap(project.duration)], end: project.duration)]
+                for (i, lane) in lanes.enumerated() {
+                    let name = i == 0 ? "V\(k)" : "V\(k).\(i + 1)"
+                    tracks.append(track(name, "Video", lane.items))
+                }
+            }
+        }
+        for (i, lane) in gLanes.enumerated() { tracks.append(track("Graphics \(i + 1)", "Video", lane.items)) }
         tracks.append(track("A1", "Audio", a1))
+        for (i, lane) in soundLanes.enumerated() { tracks.append(track("A\(i + 2)", "Audio", lane.items)) }
         let timeline: [String: Any] = [
             "OTIO_SCHEMA": "Timeline.1",
             "name": project.name,
@@ -511,6 +612,6 @@ public enum Exporter {
                        "effects": [] as [Any], "markers": [] as [Any], "enabled": true, "metadata": [:] as [String: Any], "source_range": NSNull()],
         ]
         let data = try JSONSerialization.data(withJSONObject: timeline, options: [.prettyPrinted, .sortedKeys])
-        try data.write(to: URL(fileURLWithPath: path))
+        try data.write(to: URL(fileURLWithPath: path), options: .atomic)
     }
 }

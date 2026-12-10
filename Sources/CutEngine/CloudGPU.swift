@@ -2,12 +2,12 @@ import CoreGraphics
 import Foundation
 
 /// Higgsfield Cloud GPU exporter: turns a Bang On Pro timeline into an NVIDIA NVENC FFmpeg render bundle
-/// and orchestrates on-demand GPU rental, media sync, remote render, download, and automatic GPU shutdown
-/// via the connected Higgsfield MCP (`https://mcp.higgsfield.ai/mcp`).
+/// for local inspection. Live Higgsfield operations are disabled in this release.
 public enum CloudGPU {
 
     public static let mcpURL = "https://mcp.higgsfield.ai/mcp"
     public static let apiKeysURL = "https://open.higgsfield.ai"
+    public static let liveUnavailable = "Live Higgsfield GPU rental and media upload are unavailable in this release. Use Movie export to render locally."
 
     // MARK: - Models
 
@@ -194,7 +194,7 @@ public enum CloudGPU {
         var orderedFiles: [RenderFile] = []
         func registerFile(_ path: String, prefix: String) -> String {
             if let existing = fileMap[path] { return existing.remoteName }
-            let ext = (path as NSString).pathExtension
+            let ext = (path as NSString).pathExtension.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
             let cleanBase = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
                 .map { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" ? $0 : "_" }
                 .reduce(into: "") { $0.append($1) }
@@ -437,201 +437,32 @@ public enum CloudGPU {
                             files: orderedFiles, totalBytes: totalBytes, script: script)
     }
 
-    // MARK: - Higgsfield MCP Orchestration (Claude Code / Antigravity / Codex)
-
-    /// Picks a CLI on this Mac that can execute Higgsfield MCP tools (`claude` has `claude.ai Higgsfield` connected via OAuth).
-    /// Release hardening: Cloud GPU rents paid hardware, so it only runs through Claude Code, whose
-    /// per-tool allowlist is verifiable. Antigravity needed --dangerously-skip-permissions and Codex
-    /// auto-approved actions, so neither may drive paid GPU actions.
-    private static func mcpHostCLI() throws -> (provider: AIProvider, binary: String) {
-        guard experimentalEnabled else {
-            throw EngineError.other("Cloud GPU export is an experimental feature and is turned off. Enable it in Settings → Cloud GPU.")
-        }
-        if let claude = Tools.find("claude") { return (.claude, claude) }
-        throw EngineError.other("Cloud GPU export needs Claude Code (claude) with Higgsfield MCP (\(mcpURL)) connected.")
-    }
+    // MARK: - Experimental Feature Gate
 
     private static let experimentalKey = "higgsfield.experimentalEnabled"
-    /// Off by default: the user must opt in before anything can rent a GPU or spend credits.
+
+    /// Off by default. The opt-in enables local inspection of the generated render bundle.
     public static var experimentalEnabled: Bool {
         get { UserDefaults.standard.bool(forKey: experimentalKey) }
         set { UserDefaults.standard.set(newValue, forKey: experimentalKey) }
     }
 
-    /// Runs a tightly tool-scoped read-only or GPU-control prompt against Higgsfield MCP.
-    private static func runMCPPrompt(_ prompt: String, allowedClaudeTools: [String], timeout: TimeInterval = 120,
-                                     cwd: String = NSTemporaryDirectory()) throws -> String {
-        let host = try mcpHostCLI()
-        switch host.provider {
-        case .claude:
-            let r = try run(host.binary, ["-p", "--output-format", "text", "--allowedTools"] + allowedClaudeTools,
-                            stdin: prompt, timeout: timeout, cwd: cwd)
-            guard r.status == 0 else {
-                throw EngineError.toolFailed("Higgsfield MCP", r.status, String((r.stderr + r.stdout).suffix(800)))
-            }
-            return r.stdout
-        case .antigravity, .chatgpt, .auto:
-            throw EngineError.other("Cloud GPU export needs Claude Code in this release.")
-        }
+    private static var liveUnavailableError: EngineError {
+        .other(experimentalEnabled ? liveUnavailable : "Cloud GPU preview is experimental and turned off.")
     }
 
-    /// Free, read-only query of rentable Higgsfield GPUs and credit pricing (`gpu_list_gpus`).
-    public static func listGPUs() throws -> [GPUOption] {
-        let prompt = """
-        Call the Higgsfield MCP tool `gpu_list_gpus` (read-only, free). Do NOT rent anything.
-        Return ONLY valid JSON with this exact shape, no markdown or extra text:
-        {"gpus":[{"gpuType":"<gpu_type>","creditsPerHour":<number>,"maxGPUs":<int>,"highDemand":<bool>,"contactSales":<bool>}]}
-        """
-        let raw = try runMCPPrompt(prompt, allowedClaudeTools: ["ToolSearch", "mcp__claude_ai_Higgsfield__gpu_list_gpus"], timeout: 90)
-        return parseGPUList(raw)
-    }
+    public static func listGPUs() throws -> [GPUOption] { throw liveUnavailableError }
 
-    /// Free, read-only query of currently running Higgsfield GPU rentals (`gpu_my(scope: "live")`).
-    public static func listLiveRentals() throws -> [RentalSession] {
-        let prompt = """
-        Call the Higgsfield MCP tool `gpu_my` with `scope: "live"` (read-only, free). Do NOT start or stop anything.
-        Return ONLY valid JSON with this exact shape, no markdown or extra text:
-        {"rentals":[{"sessionID":"<uuid>","gpuType":"<string>","status":"<string>","creditsPerHour":<number or null>,"creditsSpent":<number or null>}]}
-        """
-        let raw = try runMCPPrompt(prompt, allowedClaudeTools: ["ToolSearch", "mcp__claude_ai_Higgsfield__gpu_my"], timeout: 90)
-        return parseRentalList(raw)
-    }
+    public static func listLiveRentals() throws -> [RentalSession] { throw liveUnavailableError }
 
-    /// Immediately stops a rented Higgsfield GPU box to halt billing (`gpu_rental_stop`).
-    public static func stopRental(sessionID: String) throws {
-        let prompt = """
-        Call the Higgsfield MCP tool `gpu_rental_stop` with `session_id: "\(sessionID)"`.
-        Reply with ONLY {"stopped":true} once stopped.
-        """
-        _ = try runMCPPrompt(prompt, allowedClaudeTools: ["ToolSearch", "mcp__claude_ai_Higgsfield__gpu_rental_stop"], timeout: 90)
-    }
+    public static func stopRental(sessionID: String) throws { throw liveUnavailableError }
 
-    /// Full seamless GPU export workflow:
-    /// 1. Prepares the NVIDIA FFmpeg render bundle locally.
-    /// 2. Rents the user-approved Higgsfield GPU (with `max_credits_per_hour`, `auto_pause_minutes`, and `idempotency_key`)
-    ///    or reuses an existing live session.
-    /// 3. Uploads only clips not already cached in `/workspace/bang-on-pro/<slug>/media/`.
-    /// 4. Runs `render_gpu.sh` on the NVIDIA GPU and downloads the final rendered movie to `outputURL`.
-    /// 5. Stops the GPU automatically if `settings.autoStopAfterExport` is true.
+    /// Rejects live dispatch before touching media or creating a billable session.
     public static func exportOnHiggsfield(project: Project, preset: Exporter.Preset, subtitles: [Captions.Cue],
                                           projectDir: String, outputPath: String, settings: ExportSettings,
                                           onSessionID: @escaping (String) -> Void = { _ in },
                                           progress: @escaping (String) -> Void) throws -> String {
-        progress("Preparing NVIDIA GPU render bundle…")
-        let bundleDir = projectDir + "/cloud-export"
-        let bundle = try prepareBundle(project: project, preset: preset, subtitles: subtitles, bundleDir: bundleDir)
-        let idempotencyKey = "bangonpro-export-\(UUID().uuidString)"
-
-        let sessionInstruction: String
-        if let reuse = settings.reuseSessionID, !reuse.isEmpty {
-            sessionInstruction = "Reuse the already-running GPU rental with session_id \"\(reuse)\" (do NOT call gpu_rent)."
-        } else {
-            sessionInstruction = """
-            The user has EXPLICITLY approved renting 1× GPU of type "\(settings.gpuType)" up to \(String(format: "%.2f", settings.maxCreditsPerHour)) credits/hour.
-            Call `gpu_rent` ONCE with:
-              - gpu_type: "\(settings.gpuType)"
-              - max_credits_per_hour: \(String(format: "%.2f", settings.maxCreditsPerHour))
-              - idempotency_key: "\(idempotencyKey)"
-              - auto_pause_minutes: \(settings.autoPauseMinutes)
-            Immediately print a line `SESSION_ID:<session_id>` as soon as you receive the session_id, then poll `gpu_rental` until status is "working".
-            """
-        }
-
-        let stopInstruction = settings.autoStopAfterExport
-            ? "CRITICAL: As soon as the rendered file is downloaded (OR if any step fails), ALWAYS call `gpu_rental_stop` on the session_id so billing stops immediately."
-            : "Leave the GPU running after download (auto-pause is set to \(settings.autoPauseMinutes) minutes)."
-
-        let fileListText = bundle.files.map { "- local: \($0.localPath)  ->  remote: \(bundle.remoteWorkspaceDir)/media/\($0.remoteName)" }.joined(separator: "\n")
-
-        let prompt = """
-        You are running a headless Higgsfield Cloud GPU video export for Bang On Pro.
-
-        1. GPU SESSION:
-        \(sessionInstruction)
-
-        2. PREPARE REMOTE WORKSPACE:
-        Use `gpu_rental_exec` to run `mkdir -p "\(bundle.remoteWorkspaceDir)/media"` and list which filenames already exist in `\(bundle.remoteWorkspaceDir)/media`.
-
-        3. UPLOAD MISSING FILES:
-        Upload `\(bundle.scriptPath)`, `\(bundle.bundleDir)/filtergraph.txt`, optional `\(bundle.bundleDir)/subtitles.srt` (if present), and any local media files below that are NOT already in `\(bundle.remoteWorkspaceDir)/media`:
-        \(fileListText)
-        Use Higgsfield `media_upload` + `curl -T <local> <upload_url>` + `media_confirm` to get download URLs, then download them into `\(bundle.remoteWorkspaceDir)` / `\(bundle.remoteWorkspaceDir)/media/` via `gpu_rental_exec` (`curl -fsSL`).
-
-        4. RENDER ON GPU:
-        Use `gpu_rental_exec` to launch:
-        `nohup bash "\(bundle.remoteWorkspaceDir)/render_gpu.sh" > "\(bundle.remoteWorkspaceDir)/render.log" 2>&1 & echo $!`
-        Poll `tail -n 20 "\(bundle.remoteWorkspaceDir)/render.log"` until `RENDER_COMPLETE:` appears (or an error occurs).
-
-        5. DOWNLOAD RESULT TO MAC:
-        Transfer `\(bundle.remoteWorkspaceDir)/\(bundle.outputFileName)` back to the Mac at:
-        `\(outputPath)`
-        (If the box can upload via a presigned URL or temporary file host, or Higgsfield artifact/media upload, pull it to `\(outputPath)` and verify the file exists and is non-empty.)
-
-        6. SHUTDOWN:
-        \(stopInstruction)
-
-        End with ONE JSON line:
-        {"ok":true,"sessionID":"<uuid>","outputPath":"\(outputPath)","creditsSpent":<number or null>,"note":"<short summary>"}
-        """
-
-        let allowed = [
-            "ToolSearch",
-            "mcp__claude_ai_Higgsfield__gpu_rent",
-            "mcp__claude_ai_Higgsfield__gpu_rental",
-            "mcp__claude_ai_Higgsfield__gpu_rental_exec",
-            "mcp__claude_ai_Higgsfield__gpu_rental_stop",
-            "mcp__claude_ai_Higgsfield__gpu_my",
-            "mcp__claude_ai_Higgsfield__media_upload",
-            "mcp__claude_ai_Higgsfield__media_confirm",
-            "Bash(curl -T:*)",
-            "Bash(ls:*)",
-            "Bash(test:*)"
-        ]
-
-        let host = try mcpHostCLI()
-        var finalText = ""
-        var failed = false
-        progress("Connecting to Higgsfield GPU (\(settings.gpuType))…")
-
-        switch host.provider {
-        case .claude:
-            let r = try runStreaming(host.binary, ["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
-                                                   "--allowedTools"] + allowed,
-                                     stdin: prompt, timeout: 3600, cwd: bundleDir) { line in
-                if let sid = extractSessionID(from: line) { onSessionID(sid) }
-                guard let d = line.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
-                if o["type"] as? String == "result" {
-                    finalText = (o["result"] as? String) ?? ""
-                    failed = (o["is_error"] as? Bool) ?? false
-                    return
-                }
-                if o["type"] as? String == "assistant", let m = o["message"] as? [String: Any],
-                   let content = m["content"] as? [[String: Any]] {
-                    for c in content where c["type"] as? String == "tool_use" {
-                        let name = c["name"] as? String ?? ""
-                        if name.contains("gpu_rent") && !name.contains("exec") && !name.contains("stop") && !name.contains("rental") {
-                            progress("Renting Higgsfield \(settings.gpuType) GPU…")
-                        } else if name.contains("media_upload") {
-                            progress("Uploading media to Higgsfield…")
-                        } else if name.contains("gpu_rental_exec") {
-                            progress("Rendering on NVIDIA GPU…")
-                        } else if name.contains("gpu_rental_stop") {
-                            progress("Stopping GPU (billing halted)…")
-                        }
-                    }
-                }
-            }
-            if r.status != 0 || failed {
-                throw EngineError.toolFailed("Higgsfield GPU Export", r.status, String((finalText.isEmpty ? r.stderr : finalText).suffix(1200)))
-            }
-
-        case .antigravity, .chatgpt, .auto:
-            finalText = try runMCPPrompt(prompt, allowedClaudeTools: allowed, timeout: 3600, cwd: bundleDir)
-            if let sid = extractSessionID(from: finalText) { onSessionID(sid) }
-        }
-
-        if let sid = extractSessionID(from: finalText) { onSessionID(sid) }
-        return finalText.split(separator: "\n").last.map(String.init) ?? "GPU export finished"
+        throw liveUnavailableError
     }
 
     // MARK: - Parsers (unit tested)

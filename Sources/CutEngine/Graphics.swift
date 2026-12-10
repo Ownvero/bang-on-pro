@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import Foundation
 
 // MARK: - Model
@@ -126,22 +127,165 @@ public enum GraphicStudio {
     /// Three graphics are designed at once (each is a Claude Code session plus a headless browser render).
     public static let designers = Gate(3)
     public static let hyperframes = "hyperframes@0.9.67"
+    private static let runtimeSHA256 = "86a2ef6f99a452f41a285a4644e91a0aed2ecbd865ad50d0828d958092d1cf53"
     public static let fps = 30
 
     public static func folder(_ projectDir: String, _ id: String) -> String { projectDir + "/graphics/" + id }
+
+    private static func safeChild(_ root: URL, _ relative: String) -> URL? {
+        let parts = relative.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") && !$0.contains("\\") }),
+              !relative.contains("\0") else { return nil }
+        let child = root.appendingPathComponent(relative).standardizedFileURL
+        guard child.path.hasPrefix(root.path + "/"),
+              child.resolvingSymlinksInPath().path == child.path else { return nil }
+        return child
+    }
+
+    public static func checkedFolder(_ projectDir: String, _ id: String) throws -> String {
+        let root = URL(fileURLWithPath: projectDir, isDirectory: true).resolvingSymlinksInPath()
+        guard id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }),
+              let graphics = safeChild(root, "graphics"), let dir = safeChild(graphics, id) else {
+            throw EngineError.other("The graphics workspace is outside the project.")
+        }
+        return dir.path
+    }
+
+    public static func graphicFile(_ projectDir: String, id: String, relative: String) -> URL? {
+        guard let dir = try? checkedFolder(projectDir, id),
+              let file = safeChild(URL(fileURLWithPath: dir, isDirectory: true), relative),
+              (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              (try? FileManager.default.attributesOfItem(atPath: file.path)[.referenceCount] as? NSNumber)?.intValue == 1 else {
+            return nil
+        }
+        return file
+    }
+
+    private static func validateWorkspaceFiles(_ dir: String) throws {
+        let root = URL(fileURLWithPath: dir, isDirectory: true)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: dir) else { return }
+        var traversalError: Error?
+        let keys: Set<URLResourceKey> = [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey]
+        guard let files = fm.enumerator(at: root, includingPropertiesForKeys: Array(keys), errorHandler: { _, error in
+            traversalError = error
+            return false
+        }) else { throw EngineError.other("The graphics workspace cannot be checked.") }
+        for case let file as URL in files {
+            let values = try file.resourceValues(forKeys: keys)
+            guard values.isSymbolicLink != true, values.isDirectory == true || values.isRegularFile == true else {
+                throw EngineError.other("The graphics workspace contains a link or special file.")
+            }
+            if values.isRegularFile == true,
+               (try fm.attributesOfItem(atPath: file.path)[.referenceCount] as? NSNumber)?.intValue != 1 {
+                throw EngineError.other("The graphics workspace contains a shared file.")
+            }
+        }
+        if let traversalError { throw traversalError }
+    }
+
+    // Treat the app-managed Git repository as data. Read only the core keys Git
+    // init writes, and run with hooks, global configuration and signing disabled.
+    private static func graphicGit(_ git: String, _ args: [String], dir: String) throws -> ShellResult {
+        let fm = FileManager.default
+        let gitDir = dir + "/.git"
+        let config = gitDir + "/config"
+        if args.first != "init" {
+            guard (try fm.attributesOfItem(atPath: gitDir)[.type] as? FileAttributeType) == .typeDirectory,
+                  !(fm.fileExists(atPath: gitDir + "/config.worktree") || fm.fileExists(atPath: gitDir + "/commondir")),
+                  let configBytes = fm.contents(atPath: config), configBytes.count < 16_384,
+                  let contents = String(data: configBytes, encoding: .utf8) else {
+                throw EngineError.other("Unrecognized graphics version history.")
+            }
+            let keys = Set(["repositoryformatversion", "filemode", "bare", "logallrefupdates", "ignorecase", "precomposeunicode"])
+            var inCore = false
+            for line in contents.components(separatedBy: .newlines) {
+                let text = line.trimmingCharacters(in: .whitespaces).lowercased()
+                if text.isEmpty { continue }
+                if text == "[core]" { inCore = true; continue }
+                let values = text.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                guard inCore, values.count == 2, keys.contains(values[0]),
+                      (values[0] == "repositoryformatversion" ? values[1] == "0" : ["true", "false"].contains(values[1])) else {
+                    throw EngineError.other("The graphics history contains unsupported Git settings.")
+                }
+            }
+        }
+        let env = ["GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+                   "GIT_ATTR_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"]
+        let rules = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+                     "-c", "core.attributesFile=/dev/null", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false",
+                     "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
+        let r = try run(git, rules + ["--git-dir=" + gitDir, "--work-tree=" + dir] + args,
+                        timeout: 60, cwd: dir, environment: env)
+        guard r.status == 0 else { throw EngineError.toolFailed("graphics history", r.status, r.stderr) }
+        return r
+    }
+
+    private static func runHyperframes(_ npx: String, _ args: [String], isolated: URL, timeout: TimeInterval) throws -> ShellResult {
+        // npm may prefer a project's node_modules or read its .npmrc. Keep
+        // dependency resolution out of the composition folder.
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let env = ["HOME": home, "HYPERFRAMES_CONFIG_DIR": isolated.appendingPathComponent("hyperframes-config").path,
+                   "HYPERFRAMES_CHROME_SANDBOX": "1", "HYPERFRAMES_NO_PREVIEW_DISCOVERY": "1"]
+        let npm = ["--yes", "--ignore-scripts", "--userconfig=" + isolated.appendingPathComponent("npmrc").path,
+                   "--globalconfig=/dev/null", "--registry=https://registry.npmjs.org/", "--package=" + hyperframes,
+                   "--", "hyperframes"]
+        return try run(npx, npm + args, timeout: timeout, cwd: isolated.path, environment: env)
+    }
+
+    private static func isolatedHyperframes<T>(_ operation: (URL) throws -> T) throws -> T {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("boe-hyperframes-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: dir) }
+        return try operation(dir)
+    }
+
+    private static func scaffold(_ npx: String, dir: String) throws {
+        try isolatedHyperframes { isolated in
+            let name = URL(fileURLWithPath: dir).lastPathComponent
+            let r = try runHyperframes(npx, ["init", name, "--skip-skills", "--non-interactive"], isolated: isolated, timeout: 300)
+            let source = isolated.appendingPathComponent(name, isDirectory: true)
+            let dest = URL(fileURLWithPath: dir, isDirectory: true)
+            let fm = FileManager.default
+            guard r.status == 0, fm.fileExists(atPath: source.appendingPathComponent("index.html").path) else {
+                throw EngineError.toolFailed("hyperframes init", r.status, r.stderr + r.stdout)
+            }
+            if !fm.fileExists(atPath: dir) {
+                try fm.moveItem(at: source, to: dest)
+            } else {
+                let files = try fm.contentsOfDirectory(at: source, includingPropertiesForKeys: nil)
+                for file in files {
+                    let out = dest.appendingPathComponent(file.lastPathComponent)
+                    if !fm.fileExists(atPath: out.path) { try fm.moveItem(at: file, to: out) }
+                }
+            }
+            try validateWorkspaceFiles(dir)
+        }
+    }
+
+    private static func checkComposition(_ npx: String, dir: String) throws -> ShellResult {
+        try validateWorkspaceFiles(dir)
+        // Runtime checks already run inside the design worker's sandbox.
+        // Host-side lint reads the markup without launching its page scripts.
+        return try isolatedHyperframes { isolated in
+            try runHyperframes(npx, ["lint", dir, "--json"], isolated: isolated, timeout: 600)
+        }
+    }
 
     /// Designs a new graphic or makes the pending change to it. Returns the graphic with its new version.
     /// `progress` gets short plain-English steps ("Reviewing it over the footage").
     public static func design(_ g0: Graphic, project: Project, analyses: [String: MediaAnalysis], projectDir: String,
                            progress: @escaping (String) -> Void) async throws -> Graphic {
-        // Finished before a crash or a hang but never recorded: take the render instead of designing again.
-        if let done = adopt(g0, project: project, analyses: analyses, projectDir: projectDir) { return done }
         // A few designers work at once; the rest wait their turn.
         progress("Waiting for a free designer")
         await designers.enter()
         defer { Task { await designers.leave() } }
         var g = g0
-        let dir = folder(projectDir, g.id)
+        let dir = try checkedFolder(projectDir, g.id)
+        try validateWorkspaceFiles(dir)
+        // Finished before a crash or a hang but never recorded: take the render instead of designing again.
+        if let done = adopt(g0, project: project, analyses: analyses, projectDir: projectDir) { return done }
         let fm = FileManager.default
         guard let start = project.timelineTime(asset: g.anchorAsset, source: g.anchorSource) else {
             throw EngineError.other("The moment this graphic is pinned to has been cut out of the edit")
@@ -156,18 +300,17 @@ public enum GraphicStudio {
         if !fm.fileExists(atPath: dir + "/.git") {
             try fm.createDirectory(atPath: (dir as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
             if !fm.fileExists(atPath: dir + "/index.html") {
-                let r = try run(npx, ["--yes", hyperframes, "init", (dir as NSString).lastPathComponent, "--skip-skills"],
-                                timeout: 300, cwd: (dir as NSString).deletingLastPathComponent)
-                guard fm.fileExists(atPath: dir + "/index.html") else { throw EngineError.toolFailed("hyperframes init", r.status, r.stderr + r.stdout) }
+                try scaffold(npx, dir: dir)
             }
             try "reference/\nreview/\nrenders/\n.hyperframes/\nnode_modules/\n".write(toFile: dir + "/.gitignore", atomically: true, encoding: .utf8)
-            _ = try run(git, ["init", "-q"], cwd: dir)
-            _ = try run(git, ["add", "-A"], cwd: dir)
-            _ = try run(git, ["-c", "user.name=Bang On Pro", "-c", "user.email=editor@localhost", "commit", "-q", "-m", "scaffold"], cwd: dir)
+            _ = try graphicGit(git, ["init", "-q", "--template="], dir: dir)
+            _ = try graphicGit(git, ["add", "-A"], dir: dir)
+            _ = try graphicGit(git, ["-c", "user.name=Bang On Pro", "-c", "user.email=editor@localhost", "commit", "-q", "-m", "scaffold"], dir: dir)
         } else if g.version > 0 {
             // Start from the version the edit uses now (an undo may have stepped back), dropping any half-made attempt.
-            _ = try run(git, ["checkout", "-q", "v\(g.version)", "--", "."], cwd: dir)
-            _ = try run(git, ["clean", "-fdq"], cwd: dir)
+            _ = try graphicGit(git, ["checkout", "-q", "v\(g.version)", "--", "."], dir: dir)
+            try validateWorkspaceFiles(dir)
+            _ = try graphicGit(git, ["clean", "-fdq"], dir: dir)
         }
         for f in g.files ?? [] where fm.fileExists(atPath: f) {
             try? fm.createDirectory(atPath: dir + "/assets", withIntermediateDirectories: true)
@@ -230,12 +373,12 @@ public enum GraphicStudio {
 
         // 4. Gate: the HyperFrames check must pass; one more agent pass to fix what it finds.
         progress("Checking")
-        var check = try run(npx, ["--yes", hyperframes, "check", "--json"], timeout: 600, cwd: dir)
+        var check = try checkComposition(npx, dir: dir)
         if check.status != 0 {
             progress("Fixing what the check found")
-            note = try agent(dir: dir, task: "`npx --yes \(hyperframes) check --json` still fails. Fix every error, then review again:\n\(String(check.stdout.prefix(6000)))",
+            note = try agent(dir: dir, task: "HyperFrames lint still fails. Fix every error, then review again:\n\(String(check.stdout.prefix(6000)))",
                              progress: progress)
-            check = try run(npx, ["--yes", hyperframes, "check", "--json"], timeout: 600, cwd: dir)
+            check = try checkComposition(npx, dir: dir)
         }
 
         // 4b. Motion gate: no bouncy, springy eases unless the brief asks for them.
@@ -265,10 +408,11 @@ public enum GraphicStudio {
         g.fullFrame = await isFullFrame(movie)
 
         // 6. Keep this version.
-        _ = try run(git, ["add", "-A"], cwd: dir)
-        _ = try run(git, ["-c", "user.name=Bang On Pro", "-c", "user.email=editor@localhost", "commit", "-q", "--allow-empty",
-                          "-m", "v\(version): " + String((g.pending ?? g.brief).prefix(200))], cwd: dir)
-        _ = try run(git, ["tag", "-f", "v\(version)"], cwd: dir)
+        try validateWorkspaceFiles(dir)
+        _ = try graphicGit(git, ["add", "-A"], dir: dir)
+        _ = try graphicGit(git, ["-c", "user.name=Bang On Pro", "-c", "user.email=editor@localhost", "commit", "-q", "--allow-empty",
+                                 "-m", "v\(version): " + String((g.pending ?? g.brief).prefix(200))], dir: dir)
+        _ = try graphicGit(git, ["tag", "-f", "v\(version)"], dir: dir)
 
         if let p = g.pending { g.revisions.append(p) }
         g.pending = nil
@@ -282,12 +426,31 @@ public enum GraphicStudio {
     }
 
     static func render(_ npx: String, dir: String, to movie: String, duration: Double) throws {
-        try? FileManager.default.removeItem(atPath: movie)
+        try validateWorkspaceFiles(dir)
+        let fm = FileManager.default
+        let base = URL(fileURLWithPath: dir, isDirectory: true)
+        let destination = URL(fileURLWithPath: movie)
+        guard let output = safeChild(base, "renders/" + destination.lastPathComponent), output.path == destination.path else {
+            throw EngineError.other("The graphics render destination is outside its workspace.")
+        }
+        try fm.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let staged = output.deletingLastPathComponent().appendingPathComponent("render-\(UUID().uuidString).mov")
+        defer { try? fm.removeItem(at: staged) }
         fillMissingAssets(dir)
-        let r = try run(npx, ["--yes", hyperframes, "render", "--format", "mov", "--quality", "delivery", "--fps", "\(fps)",
-                              "-o", movie, "--quiet"], timeout: 1800, cwd: dir)
-        guard FileManager.default.fileExists(atPath: movie) else { throw EngineError.toolFailed("hyperframes render", r.status, String((r.stderr + r.stdout).suffix(2000))) }
-        try verify(movie, duration: duration)
+        let r = try isolatedHyperframes { isolated in
+            try runHyperframes(npx, ["render", dir, "--format", "mov", "--quality", "delivery", "--fps", "\(fps)",
+                                    "--refuse-outside-files", "-o", staged.path, "--quiet"], isolated: isolated, timeout: 1800)
+        }
+        guard r.status == 0, fm.fileExists(atPath: staged.path) else {
+            throw EngineError.toolFailed("hyperframes render", r.status, String((r.stderr + r.stdout).suffix(2000)))
+        }
+        try validateWorkspaceFiles(dir)
+        try verify(staged.path, duration: duration)
+        if fm.fileExists(atPath: output.path) {
+            _ = try fm.replaceItemAt(output, withItemAt: staged)
+        } else {
+            try fm.moveItem(at: staged, to: output)
+        }
     }
 
     /// Files the graphic's pages point at in assets/ but that aren't there (a designer that named a clip and
@@ -296,25 +459,30 @@ public enum GraphicStudio {
     @discardableResult
     public static func fillMissingAssets(_ dir: String) -> [String] {
         let fm = FileManager.default
-        let projectDir = ((dir as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
-        var pages = [dir + "/index.html"]
-        pages += ((try? fm.contentsOfDirectory(atPath: dir + "/compositions")) ?? []).filter { $0.hasSuffix(".html") }.map { dir + "/compositions/" + $0 }
+        let folder = URL(fileURLWithPath: dir, isDirectory: true)
+        let project = folder.deletingLastPathComponent().deletingLastPathComponent().resolvingSymlinksInPath()
+        guard let checked = try? checkedFolder(project.path, folder.lastPathComponent),
+              checked == folder.resolvingSymlinksInPath().path else { return [] }
+        let graphic = URL(fileURLWithPath: checked, isDirectory: true)
+        guard let assets = safeChild(graphic, "assets") else { return [] }
         var wanted = Set<String>()
         let re = try! NSRegularExpression(pattern: #"(?:\.\./|\./)?assets/([^"'\)\s?#]+)"#)
-        for page in pages {
+        for page in files(project.path, folder.lastPathComponent) {
             guard let s = try? String(contentsOfFile: page, encoding: .utf8) else { continue }
             for m in re.matches(in: s, range: NSRange(s.startIndex..., in: s)) {
                 if let r = Range(m.range(at: 1), in: s) { wanted.insert(String(s[r]).removingPercentEncoding ?? String(s[r])) }
             }
         }
         var copied: [String] = []
-        for name in wanted where !fm.fileExists(atPath: dir + "/assets/" + name) {
-            let base = (name as NSString).lastPathComponent
-            let places = [projectDir + "/broll", projectDir, projectDir + "/sfx"]
-            guard let src = places.map({ $0 + "/" + base }).first(where: { fm.fileExists(atPath: $0) }) else { continue }
-            let dest = dir + "/assets/" + name
-            try? fm.createDirectory(atPath: (dest as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-            if (try? fm.copyItem(atPath: src, toPath: dest)) != nil { copied.append(base) }
+        for name in wanted.sorted() {
+            guard let dest = safeChild(assets, name), !fm.fileExists(atPath: dest.path) else { continue }
+            let base = dest.lastPathComponent
+            let places = [safeChild(project, "broll"), project, safeChild(project, "sfx")].compactMap { $0 }
+            guard let src = places.compactMap({ safeChild($0, base) }).first(where: {
+                (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            }) else { continue }
+            try? fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if (try? fm.copyItem(at: src, to: dest)) != nil { copied.append(base) }
         }
         return copied
     }
@@ -322,19 +490,21 @@ public enum GraphicStudio {
     /// Renders the folder as it is now (after text or colour changes made by hand) as a new version.
     public static func rerender(_ g0: Graphic, projectDir: String, progress: @escaping (String) -> Void = { _ in }) async throws -> Graphic {
         var g = g0
-        let dir = folder(projectDir, g.id)
+        let dir = try checkedFolder(projectDir, g.id)
         let npx = try Tools.require("npx"), git = try Tools.require("git")
         await designers.enter()
         defer { Task { await designers.leave() } }
+        try validateWorkspaceFiles(dir)
         progress("Rendering")
         let version = (latestTag(git, dir) ?? 0) + 1
         let movie = dir + "/renders/v\(version).mov"
         try render(npx, dir: dir, to: movie, duration: g.duration)
         await lighten(movie)
         g.fullFrame = await isFullFrame(movie)
-        _ = try run(git, ["add", "-A"], cwd: dir)
-        _ = try run(git, ["-c", "user.name=Bang On Pro", "-c", "user.email=editor@localhost", "commit", "-q", "--allow-empty", "-m", "v\(version): changed by hand"], cwd: dir)
-        _ = try run(git, ["tag", "-f", "v\(version)"], cwd: dir)
+        try validateWorkspaceFiles(dir)
+        _ = try graphicGit(git, ["add", "-A"], dir: dir)
+        _ = try graphicGit(git, ["-c", "user.name=Bang On Pro", "-c", "user.email=editor@localhost", "commit", "-q", "--allow-empty", "-m", "v\(version): changed by hand"], dir: dir)
+        _ = try graphicGit(git, ["tag", "-f", "v\(version)"], dir: dir)
         g.version = version; g.movie = movie; g.needsRender = nil; g.status = .ready
         return g
     }
@@ -422,23 +592,31 @@ public enum GraphicStudio {
     }
 
     static func files(_ projectDir: String, _ id: String) -> [String] {
-        let dir = folder(projectDir, id)
-        var out = [dir + "/index.html"]
-        if let subs = try? FileManager.default.contentsOfDirectory(atPath: dir + "/compositions") {
-            out += subs.filter { $0.hasSuffix(".html") }.sorted().map { dir + "/compositions/" + $0 }
+        guard let dir = try? checkedFolder(projectDir, id) else { return [] }
+        let base = URL(fileURLWithPath: dir, isDirectory: true)
+        var out = ["index.html"]
+        if let compositions = safeChild(base, "compositions"),
+           let subs = try? FileManager.default.contentsOfDirectory(atPath: compositions.path) {
+            out += subs.filter { $0.hasSuffix(".html") }.sorted().map { "compositions/" + $0 }
         }
-        return out.filter { FileManager.default.fileExists(atPath: $0) }
+        return out.compactMap { graphicFile(projectDir, id: id, relative: $0)?.path }
     }
 
-    /// Where the HyperFrames runtime script is (to play graphics live in the editor), if installed.
+    /// Uses the approved runtime bundled by make-app.sh or previously fetched by the pinned CLI.
     public static func runtimeScript() -> String? {
-        if let b = Bundle.main.path(forResource: "hyperframe.runtime.iife", ofType: "js") { return b }
-        let base = NSHomeDirectory() + "/.npm/_npx"
-        guard let dirs = try? FileManager.default.contentsOfDirectory(atPath: base) else { return nil }
-        let found = dirs.map { base + "/" + $0 + "/node_modules/hyperframes/dist/hyperframe.runtime.iife.js" }
-            .filter { FileManager.default.fileExists(atPath: $0) }
-        return found.max { ((try? FileManager.default.attributesOfItem(atPath: $0)[.modificationDate] as? Date) ?? .distantPast) ?? .distantPast
-            < ((try? FileManager.default.attributesOfItem(atPath: $1)[.modificationDate] as? Date) ?? .distantPast) ?? .distantPast }
+        if let bundled = Bundle.main.path(forResource: "hyperframe.runtime.iife", ofType: "js"), verifiedRuntime(bundled) {
+            return bundled
+        }
+        let cache = NSHomeDirectory() + "/.npm/_npx"
+        let dirs = (try? FileManager.default.contentsOfDirectory(atPath: cache)) ?? []
+        return dirs.sorted().lazy.map { cache + "/" + $0 + "/node_modules/hyperframes/dist/hyperframe.runtime.iife.js" }
+            .first(where: verifiedRuntime)
+    }
+
+    private static func verifiedRuntime(_ path: String) -> Bool {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else { return false }
+        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return hash == runtimeSHA256
     }
 
     // MARK: The agent
@@ -656,17 +834,20 @@ public enum GraphicStudio {
     /// The render must have transparency, the right length, and something visible in it.
     static func verify(_ movie: String, duration: Double) throws {
         let probe = try Tools.require("ffprobe"), ffmpeg = try Tools.require("ffmpeg")
-        let r = try run(probe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=pix_fmt:format=duration", "-of", "default=nw=1", movie])
-        guard r.stdout.contains("yuva") else { throw EngineError.other("The render has no transparency (\(r.stdout))") }
-        if let d = r.stdout.split(separator: "\n").first(where: { $0.hasPrefix("duration=") }).flatMap({ Double($0.dropFirst(9)) }),
-           abs(d - duration) > 0.15 {
-            throw EngineError.other(String(format: "The render is %.2f s long, not %.2f s", d, duration))
+        let r = try run(probe, ["-v", "error", "-protocol_whitelist", "file", "-select_streams", "V:0",
+                                "-show_entries", "stream=pix_fmt:format=duration", "-of", "default=nw=1", movie], timeout: 20)
+        guard r.status == 0, r.stderr.isEmpty, r.stdout.contains("yuva"),
+              let d = r.stdout.split(separator: "\n").first(where: { $0.hasPrefix("duration=") }).flatMap({ Double($0.dropFirst(9)) }),
+              d.isFinite, d > 0, abs(d - duration) <= 0.15 else {
+            throw EngineError.other("The render did not contain a valid transparent video at the requested duration.")
         }
         // Average alpha over the whole graphic: zero means nothing was drawn.
-        let a = try run(ffmpeg, ["-v", "error", "-i", movie, "-vf", "fps=4,alphaextract,scale=64:-1,signalstats,metadata=print:key=lavfi.signalstats.YMAX:file=-", "-f", "null", "-"], timeout: 300)
+        let a = try run(ffmpeg, ["-nostdin", "-v", "error", "-xerror", "-err_detect", "explode", "-protocol_whitelist", "file", "-i", movie,
+                                  "-vf", "fps=4,alphaextract,scale=64:-1,signalstats,metadata=print:key=lavfi.signalstats.YMAX:file=-", "-f", "null", "-"], timeout: 300)
         let maxes = a.stdout.split(separator: "\n").filter { $0.contains("YMAX") }.compactMap { $0.split(separator: "=").last.flatMap { Double($0) } }
-        _ = a.stderr.split(separator: "\n").compactMap { $0.split(separator: "=").last.flatMap { Double($0) } }
-        if !maxes.isEmpty, maxes.max()! < 8 { throw EngineError.other("The render is empty: nothing visible was drawn") }
+        guard a.status == 0, a.stderr.isEmpty, let peak = maxes.max(), peak >= 8 else {
+            throw EngineError.other("The graphics render could not be decoded or contains no visible frames.")
+        }
     }
 
     /// Re-encodes a ProRes 4444 render as HEVC with alpha (~10× smaller; AVFoundation plays and composites it).
@@ -763,7 +944,8 @@ public enum GraphicStudio {
 
     /// A version newer than the graphic knows about, tagged and rendered: the work was done, only the record was lost.
     public static func adopt(_ g0: Graphic, project: Project, analyses: [String: MediaAnalysis], projectDir: String) -> Graphic? {
-        let dir = folder(projectDir, g0.id)
+        guard let dir = try? checkedFolder(projectDir, g0.id),
+              (try? validateWorkspaceFiles(dir)) != nil else { return nil }
         guard let git = Tools.find("git"), let v = latestTag(git, dir), v > g0.version,
               FileManager.default.fileExists(atPath: dir + "/renders/v\(v).mov"),
               let start = project.timelineTime(asset: g0.anchorAsset, source: g0.anchorSource) else { return nil }
@@ -779,13 +961,14 @@ public enum GraphicStudio {
     }
 
     static func latestTag(_ git: String, _ dir: String) -> Int? {
-        guard let r = try? run(git, ["tag", "-l", "v*"], cwd: dir) else { return nil }
+        guard let r = try? graphicGit(git, ["tag", "-l", "v*"], dir: dir) else { return nil }
         return r.stdout.split(separator: "\n").compactMap { Int($0.dropFirst()) }.max()
     }
 
     /// Steps back to an earlier rendered version (no new design).
     public static func versions(_ projectDir: String, _ id: String) -> [Int] {
-        guard let git = Tools.find("git"), let r = try? run(git, ["tag", "-l", "v*"], cwd: folder(projectDir, id)) else { return [] }
+        guard let dir = try? checkedFolder(projectDir, id), (try? validateWorkspaceFiles(dir)) != nil,
+              let git = Tools.find("git"), let r = try? graphicGit(git, ["tag", "-l", "v*"], dir: dir) else { return [] }
         return r.stdout.split(separator: "\n").compactMap { Int($0.dropFirst()) }.sorted()
     }
 }
@@ -793,13 +976,14 @@ public enum GraphicStudio {
 /// Runs a tool and hands each line of its output to `onLine` as it arrives.
 @discardableResult
 public func runStreaming(_ tool: String, _ args: [String], stdin: String? = nil, timeout: TimeInterval = 0, cwd: String? = nil,
+                         environment: [String: String]? = nil,
                          onLine: @escaping (String) -> Void) throws -> ShellResult {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: tool)
     p.arguments = args
     if let cwd { p.currentDirectoryURL = URL(fileURLWithPath: cwd) }
-    var env = ProcessInfo.processInfo.environment
-    env["PATH"] = (Tools.searchDirs + [env["PATH"] ?? ""]).joined(separator: ":")
+    var env = environment ?? ProcessInfo.processInfo.environment
+    env["PATH"] = (Tools.searchDirs + env["PATH", default: ""].split(separator: ":").map(String.init)).joined(separator: ":")
     p.environment = env
     let outPipe = Pipe(), errPipe = Pipe(), inPipe = Pipe()
     p.standardOutput = outPipe; p.standardError = errPipe

@@ -1,6 +1,6 @@
 # Bang On Pro — Architecture & Roadmap
 
-Bang On Pro is a native macOS AI-first video editor: feed it footage, direct edits in plain English, and refine them on a Premiere-style timeline with full round-trip XML/OTIO export.
+Bang On Pro is a native macOS video editor with AI-assisted editing, a multitrack timeline, and XML and OTIO timeline interchange.
 
 ## Design Principles
 
@@ -17,7 +17,7 @@ Bang On Pro is a native macOS AI-first video editor: feed it footage, direct edi
 - **Timeline & NLE tools:** `V` select, `C` razor, `J`/`K`/`L` shuttle, `I`/`O`/`X` marks, `Q`/`W` ripple trims, `⌘K` split, `⌘D` dissolve, `⌘C`/`⌘V` copy/paste, snapping (`S`), `V1` clip drag-reorder & Premiere-style V1 gaps (`⌫` to close, `⇧⌫` ripple delete), `V2–V5` B-roll tracks, track mute controls, `A2` audio waveforms, right-click clip context menus.
 - **Effect Controls:** Position, Scale, Rotation, Opacity, Crop (Top/Bottom/Left/Right), Flip H/V, and per-clip Audio Gain, with draggable keyframes, easing curves, on-canvas preview transform handles, and Premiere Basic Motion XML export.
 - **Instant Text & Custom Graphics:** Instant compositor-rendered text overlays (`T`), plus optional AI-designed HTML/CSS/GSAP motion graphics (HyperFrames) with explainer speaker-box cards and `GraphicHold` duration stretching.
-- **Finishing & Scale:** Plain subtitles + `.srt` + word spelling fixes, colour grading + `.cube` LUTs + camera matching, sequence aspect ratios (`Source`, `16:9`, `9:16`, `1:1`), bundled SFX pack + opt-in SFX folders, speech-ducked music, EBU R128 loudness normalization, 540p background proxies, atomic saves, persistent undo, and version snapshots.
+- **Finishing & Scale:** Plain subtitles + `.srt` + word spelling fixes, colour grading + `.cube` LUTs + camera matching, sequence aspect ratios (`Source`, `16:9`, `9:16`, `1:1`), user-selected sound folders, speech-ducked music, EBU R128 loudness normalization, 540p background proxies, atomic saves, persistent undo, and version snapshots.
 
 ## Planned Next
 
@@ -26,3 +26,4 @@ Bang On Pro is a native macOS AI-first video editor: feed it footage, direct edi
 - **Real-time GPU Effect Controls scrub:** Live preview transform updates without composition rebuilds while dragging sliders.
 - **Direct API provider support:** Optional Anthropic/OpenAI/Gemini API keys alongside local `claude`/`codex` CLIs.
 - **Automated Premiere & Resolve round-trip test fixtures.**
+- **Cloud GPU rental verification.** Verify confirmation, spending limits, upload restrictions, cancellation, timeout, and shutdown before enabling live export.

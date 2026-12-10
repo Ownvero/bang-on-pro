@@ -231,12 +231,13 @@ func runChat(_ args: [String]) {
             do {
                 let proj = await GraphicStudio.measureFullFrames(proj0) ?? proj0
                 let cues = Captions.subtitleCues(proj, analyses)
+                let stem = (out as NSString).deletingPathExtension
+                for ext in ["otio", "xml", "srt"] { try Exporter.validateDestination(stem + "." + ext, for: proj) }
                 let note = try await Exporter.exportMovie(proj, to: out, preset: .h264High, speech: Sound.speech(proj, analyses), subtitles: cues) { _ in }
                 GraphicLibrary.keep(proj, projectDir: dir)
-                let stem = (out as NSString).deletingPathExtension
                 try Exporter.writeOTIO(proj, to: stem + ".otio")
                 try PremiereXML.write(proj, to: stem + ".xml")
-                try Captions.srt(cues).write(toFile: stem + ".srt", atomically: true, encoding: .utf8)
+                try Exporter.writeCaptions(cues, to: stem + ".srt", for: proj)
                 print("EXPORTED \(out) (+ .otio, Premiere .xml, .srt)\(note.map { " — " + $0 } ?? "")")
             } catch { print("EXPORT FAILED \(error.localizedDescription)") }
             sema.signal()

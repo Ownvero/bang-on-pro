@@ -34,7 +34,6 @@ struct LiveGraphicsLayer: NSViewRepresentable {
         var lastT: [ObjectIdentifier: Double] = [:]
         var timer: Timer?
         var graphicsDir: String?
-        let handler = GraphicFiles()
         lazy var runtime: WKUserScript? = {
             guard let p = GraphicStudio.runtimeScript(), let js = try? String(contentsOfFile: p, encoding: .utf8) else { return nil }
             return WKUserScript(source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
@@ -42,7 +41,7 @@ struct LiveGraphicsLayer: NSViewRepresentable {
 
         func update(in host: NSView, store: EditorStore, rect: CGRect) {
             guard let p = store.project, let dir = store.projectDir, runtime != nil else { clear(); return }
-            handler.root = dir + "/graphics"
+            if graphicsDir != dir { clear() }
             graphicsDir = dir
             if timer == nil {
                 // Files changed by hand or by the designer show even while the playhead stands still.
@@ -58,7 +57,7 @@ struct LiveGraphicsLayer: NSViewRepresentable {
             var visible = Set<String>()
             for (g, start) in p.placedGraphics where live.contains(g.id) && t >= start && t < start + g.duration {
                 visible.insert(g.id)
-                let web = views[g.id] ?? make(g.id, in: host)
+                guard let web = views[g.id] ?? make(g.id, projectDir: dir, in: host) else { continue }
                 let size = p.graphicSize
                 let k = min(rect.width / size.width, rect.height / size.height)
                 var local = max(0, t - start)
@@ -87,16 +86,19 @@ struct LiveGraphicsLayer: NSViewRepresentable {
             for id in views.keys where !p.graphics.contains(where: { $0.id == id }) { views[id]?.removeFromSuperview(); views[id] = nil }
         }
 
-        func make(_ id: String, in host: NSView) -> WKWebView {
+        func make(_ id: String, projectDir: String, in host: NSView) -> WKWebView? {
+            guard (try? GraphicStudio.checkedFolder(projectDir, id)) != nil,
+                  let url = URL(string: "bangon://\(id.lowercased())/index.html") else { return nil }
             let cfg = WKWebViewConfiguration()
-            cfg.setURLSchemeHandler(handler, forURLScheme: "bangon")
+            cfg.websiteDataStore = .nonPersistent()
+            cfg.setURLSchemeHandler(GraphicFiles(projectDir: projectDir, id: id), forURLScheme: "bangon")
             if let runtime { cfg.userContentController.addUserScript(runtime) }
             cfg.mediaTypesRequiringUserActionForPlayback = .all
             let web = WKWebView(frame: .zero, configuration: cfg)
             web.setValue(false, forKey: "drawsBackground")
             web.navigationDelegate = self
             web.isInspectable = true
-            web.load(URLRequest(url: URL(string: "bangon://\(id)/index.html")!))
+            web.load(URLRequest(url: url))
             host.addSubview(web)
             views[id] = web
             return web
@@ -104,9 +106,10 @@ struct LiveGraphicsLayer: NSViewRepresentable {
 
         /// Hand changes and the designer's work in progress show as soon as the files change (checked once a second).
         func reloadIfChanged(_ id: String, _ web: WKWebView, dir: String) {
+            guard let folder = try? GraphicStudio.checkedFolder(dir, id) else { return }
             if let last = lastCheck[id], Date().timeIntervalSince(last) < 1 { return }
             lastCheck[id] = Date()
-            let files = [dir + "/graphics/\(id)/index.html", dir + "/graphics/\(id)/compositions"]
+            let files = [folder + "/index.html", folder + "/compositions"]
             let newest = files.compactMap { try? FileManager.default.attributesOfItem(atPath: $0)[.modificationDate] as? Date }.max() ?? .distantPast
             var sub = newest
             if let names = try? FileManager.default.contentsOfDirectory(atPath: files[1]) {
@@ -124,30 +127,69 @@ struct LiveGraphicsLayer: NSViewRepresentable {
             }
         }
 
-        func clear() { views.values.forEach { $0.removeFromSuperview() }; views = [:] }
+        nonisolated func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            let allowed = navigationAction.targetFrame?.isMainFrame == true &&
+                navigationAction.request.url?.scheme == "bangon" &&
+                navigationAction.request.url?.path == "/index.html"
+            decisionHandler(allowed ? .allow : .cancel)
+        }
+
+        func clear() {
+            for web in views.values {
+                web.stopLoading()
+                web.removeFromSuperview()
+            }
+            views = [:]; stamps = [:]; lastCheck = [:]; lastT = [:]
+        }
     }
 }
 
 /// Serves a project's graphics folders to the web views as bangon://<graphic id>/<file>.
 final class GraphicFiles: NSObject, WKURLSchemeHandler {
-    var root = ""
+    let projectDir: String
+    let id: String
+
+    init(projectDir: String, id: String) {
+        self.projectDir = projectDir
+        self.id = id
+    }
+
+    // Current HyperFrames scaffolds use the approved GSAP script. Everything
+    // else is loaded locally from this one graphic's workspace.
+    private static let contentPolicy =
+        "default-src 'none'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js; " +
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; " +
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
-        guard let url = task.request.url, let id = url.host else { task.didFailWithError(URLError(.badURL)); return }
-        let rel = url.path.isEmpty || url.path == "/" ? "/index.html" : url.path
-        let path = (root + "/" + id + rel).replacingOccurrences(of: "//", with: "/")
-        // Never outside the graphic's own folder.
-        let base = URL(fileURLWithPath: root + "/" + id).standardizedFileURL.path
-        guard URL(fileURLWithPath: path).standardizedFileURL.path.hasPrefix(base), let data = FileManager.default.contents(atPath: path) else {
+        guard let url = task.request.url, url.host?.lowercased() == id.lowercased() else {
+            task.didFailWithError(URLError(.badURL))
+            return
+        }
+        guard let folder = try? GraphicStudio.checkedFolder(projectDir, id) else {
+            task.didFailWithError(URLError(.fileDoesNotExist))
+            return
+        }
+        let base = URL(fileURLWithPath: folder, isDirectory: true)
+        let name = url.path.isEmpty || url.path == "/" ? "index.html" : String(url.path.dropFirst())
+        let excluded = Set(["reference", "review", "renders", "node_modules"])
+        guard let first = name.split(separator: "/").first, !excluded.contains(String(first)),
+              let file = GraphicStudio.graphicFile(projectDir, id: id, relative: name),
+              file.path.hasPrefix(base.path + "/"),
+              (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              let data = FileManager.default.contents(atPath: file.path) else {
             task.didReceive(HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!)
             task.didFinish(); return
         }
         let types = ["html": "text/html", "js": "text/javascript", "css": "text/css", "json": "application/json", "svg": "image/svg+xml",
                      "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "gif": "image/gif",
                      "woff": "font/woff", "woff2": "font/woff2", "ttf": "font/ttf", "otf": "font/otf", "mp4": "video/mp4", "mov": "video/quicktime"]
-        let mime = types[(path as NSString).pathExtension.lowercased()] ?? "application/octet-stream"
+        let mime = types[file.pathExtension.lowercased()] ?? "application/octet-stream"
         task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
-                                        headerFields: ["Content-Type": mime, "Content-Length": "\(data.count)", "Access-Control-Allow-Origin": "*"])!)
+                                        headerFields: ["Content-Type": mime, "Content-Length": "\(data.count)",
+                                                       "Access-Control-Allow-Origin": "*",
+                                                       "Content-Security-Policy": Self.contentPolicy])!)
         task.didReceive(data)
         task.didFinish()
     }

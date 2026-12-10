@@ -56,12 +56,10 @@ public struct SoundLibrary: Codable {
         return dir + "/sound-library.json"
     }
 
-    /// The editor's own pack of clean one-shot effects (pops, clicks, hits, whooshes, dings, glitches, risers),
-    /// installed with the app. Made in code or fitted from CC0 recordings: free to use anywhere.
+    /// Existing effects saved in the application-support sound library.
     public static var packFolder: String { NSHomeDirectory() + "/Library/Application Support/BangOnEditor/Sounds" }
 
-    /// Only the app's bundled CC0/synthesized sound pack is scanned by default; extra folders (e.g. Music or
-    /// custom SFX packs) are opt-in via Settings or `boe sounds <folder>`.
+    /// Extra folders are opt-in via Settings or `boe sounds <folder>`.
     public static var defaultFolders: [String] {
         [packFolder].filter { FileManager.default.fileExists(atPath: $0) }
     }
@@ -72,7 +70,7 @@ public struct SoundLibrary: Codable {
         load(rescan: true, extraFolders: [path])
     }
 
-    /// Removes a user-chosen SFX folder (the bundled pack stays) and rescans.
+    /// Removes a user-chosen SFX folder and rescans.
     @discardableResult
     public static func removeFolder(_ path: String) -> SoundLibrary {
         var lib = (try? JSONDecoder().decode(SoundLibrary.self, from: Data(contentsOf: URL(fileURLWithPath: file)))) ?? SoundLibrary()
@@ -95,7 +93,7 @@ public struct SoundLibrary: Codable {
 
     /// The saved library as it is (scanned once if there is none yet), without a rescan: quick.
     public static func cached() -> SoundLibrary {
-        // A folder added since the last scan (the editor's own pack, installed later) is scanned straight away.
+        // A default folder added since the last scan is scanned straight away.
         if let lib = try? JSONDecoder().decode(SoundLibrary.self, from: Data(contentsOf: URL(fileURLWithPath: file))),
            Set(defaultFolders).isSubset(of: Set(lib.folders)) { return lib }
         return load()
@@ -134,7 +132,7 @@ public struct SoundLibrary: Codable {
         let k = kind.lowercased()
         var pool = entries.filter { $0.kind == k || $0.kind.contains(k) || k.contains($0.kind) }
         guard !pool.isEmpty else { return nil }
-        // Short hits read best as one clean sound: the editor's own pack first (library packs often hold
+        // Short hits read best as one clean sound: check the application-support sounds first (packs can hold
         // several pops in one file, or a long tail).
         if ["pop", "click", "ding", "camera", "glitch", "impact"].contains(k) {
             let own = pool.filter { $0.path.hasPrefix(Self.packFolder + "/") }

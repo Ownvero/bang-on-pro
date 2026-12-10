@@ -13,6 +13,26 @@ final class ReleaseHardeningTests: XCTestCase {
         }
     }
 
+    func testCloudGPUOptInOnlyEnablesTheLocalPreview() throws {
+        let key = "higgsfield.experimentalEnabled"
+        let previous = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(previous, forKey: key) }
+        CloudGPU.experimentalEnabled = true
+        let project = Project(name: "Offline", media: [], clips: [], removed: [], pacing: .tight)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        XCTAssertThrowsError(try CloudGPU.exportOnHiggsfield(project: project, preset: .hevcHigh, subtitles: [],
+                                                            projectDir: root.path, outputPath: root.appendingPathComponent("out.mov").path,
+                                                            settings: .init(),
+                                                            onSessionID: { _ in XCTFail("A rental was started") },
+                                                            progress: { _ in XCTFail("A live export was started") })) { error in
+            XCTAssertEqual(error.localizedDescription, CloudGPU.liveUnavailable)
+        }
+        XCTAssertThrowsError(try CloudGPU.listGPUs())
+        XCTAssertThrowsError(try CloudGPU.listLiveRentals())
+        XCTAssertThrowsError(try CloudGPU.stopRental(sessionID: UUID().uuidString))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+    }
+
     func testAntigravityCannotRunToolAgents() {
         XCTAssertThrowsError(try AIProvider.callWorkspaceRead(prompt: "x", cwd: NSTemporaryDirectory(), provider: .antigravity))
         XCTAssertThrowsError(try AIProvider.runDesignAgent(prompt: "x", dir: NSTemporaryDirectory(), hyperframes: "hyperframes",

@@ -35,6 +35,36 @@ final class AIProviderTests: XCTestCase {
         )
     }
 
+    func testCodexScopesWritesToExplicitWorkspaceAndDisablesNetwork() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("design space")
+            .resolvingSymlinksInPath().path
+        let args = try AIProvider.codexArguments(executable: "/usr/local/bin/codex", workspace: dir,
+                                                 write: true, output: "/tmp/design-result.txt")
+        XCTAssertTrue(args.contains("--ignore-user-config"))
+        XCTAssertTrue(args.contains("approval_policy=\"never\""))
+        XCTAssertTrue(args.contains("permissions.editor.network.enabled=false"))
+        let filesystem = try XCTUnwrap(args.first { $0.hasPrefix("permissions.editor.filesystem=") })
+        XCTAssertTrue(filesystem.contains("\"\(dir)\"=\"write\""))
+        XCTAssertTrue(filesystem.contains("\"\(dir)/.git\"=\"deny\""))
+        XCTAssertFalse(filesystem.contains(":workspace_roots"))
+    }
+
+    func testClaudeDesignToolsRequireAvailableSandbox() throws {
+        let args = try AIProvider.claudeArguments(hyperframes: "hyperframes@0.9.67")
+        XCTAssertTrue(args.contains("--restricted"))
+        XCTAssertTrue(args.contains("dontAsk"))
+        let index = try XCTUnwrap(args.firstIndex(of: "--settings"))
+        let settings = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(args[index + 1].utf8)) as? [String: Any])
+        let sandbox = try XCTUnwrap(settings["sandbox"] as? [String: Any])
+        XCTAssertEqual(sandbox["enabled"] as? Bool, true)
+        XCTAssertEqual(sandbox["failIfUnavailable"] as? Bool, true)
+        XCTAssertEqual(sandbox["allowUnsandboxedCommands"] as? Bool, false)
+        let permissions = try XCTUnwrap(settings["permissions"] as? [String: Any])
+        XCTAssertEqual(permissions["blockWritesOutsideWorkingDirectories"] as? Bool, true)
+        XCTAssertEqual(permissions["blockReadsOutsideWorkingDirectories"] as? Bool, true)
+        XCTAssertTrue((permissions["allow"] as? [String])?.contains("Bash(npx --yes hyperframes@0.9.67 *)") == true)
+    }
+
     func testAntigravityStreamJSONRoundTrip() throws {
         let encoded = try AIProvider.encodeAntigravityInput("Cut the filler words\nand tighten pauses")
         XCTAssertTrue(encoded.hasSuffix("\n"))

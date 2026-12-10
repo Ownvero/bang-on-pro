@@ -4,7 +4,6 @@
   "serialNumber": "urn:uuid:524b059f-16fc-4d75-ae18-7825727ccc9a",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-10T15:57:14Z",
     "component": {
       "type": "application",
       "name": "Bang On Pro",
@@ -15,15 +14,95 @@
             "id": "MIT"
           }
         }
-      ]
+      ],
+      "version": "0.1.0"
     }
   },
-  "components": [],
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/hyperframes@0.9.67",
+      "name": "hyperframes",
+      "version": "0.9.67",
+      "purl": "pkg:npm/hyperframes@0.9.67",
+      "description": "Preview runtime copied into the locally built app. The CLI package itself is external.",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "86a2ef6f99a452f41a285a4644e91a0aed2ecbd865ad50d0828d958092d1cf53"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/hyperframes/-/hyperframes-0.9.67.tgz"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40chenglou/pretext@0.0.5",
+      "group": "@chenglou",
+      "name": "pretext",
+      "version": "0.0.5",
+      "purl": "pkg:npm/%40chenglou/pretext@0.0.5",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "data",
+      "bom-ref": "hyperframes-runtime-unicode-data",
+      "name": "Unicode data in HyperFrames runtime",
+      "licenses": [
+        {
+          "license": {
+            "name": "Unicode License v3 (Unicode-3.0)",
+            "url": "https://www.unicode.org/license.txt"
+          }
+        }
+      ]
+    }
+  ],
   "externalReferences": [],
   "properties": [
     {
-      "name": "note",
-      "value": "No Swift Package Manager dependencies; only Apple system frameworks. External CLI tools are installed by the user and not bundled."
+      "name": "scope",
+      "value": "Local app bundle. SwiftPM has no external package dependencies. The source archive fetches the pinned preview runtime at packaging time. FFmpeg, Whisper, and AI CLIs are separate installations."
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "com.bangon.editor",
+      "dependsOn": [
+        "pkg:npm/hyperframes@0.9.67"
+      ]
+    },
+    {
+      "ref": "pkg:npm/hyperframes@0.9.67",
+      "dependsOn": [
+        "pkg:npm/%40chenglou/pretext@0.0.5",
+        "hyperframes-runtime-unicode-data"
+      ]
+    },
+    {
+      "ref": "pkg:npm/%40chenglou/pretext@0.0.5",
+      "dependsOn": []
+    },
+    {
+      "ref": "hyperframes-runtime-unicode-data",
+      "dependsOn": []
     }
   ]
 }

@@ -5,6 +5,7 @@ import Foundation
 /// (their transparent renders), A1 the dialogue, A2+ music and effects. Plain subtitles go beside it as .srt.
 public enum PremiereXML {
     public static func write(_ p: Project, to path: String) throws {
+        try Exporter.validateDestination(path, for: p)
         try xml(p).write(toFile: path, atomically: true, encoding: .utf8)
     }
 
@@ -14,7 +15,9 @@ public enum PremiereXML {
     }
 
     static func pathURL(_ path: String) -> String {
-        "file://localhost" + (path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path)
+        var url = URLComponents(url: URL(fileURLWithPath: path), resolvingAgainstBaseURL: false)
+        url?.host = "localhost"
+        return url?.string ?? URL(fileURLWithPath: path).absoluteString
     }
 
     public static func xml(_ p: Project) -> String {
@@ -23,7 +26,7 @@ public enum PremiereXML {
         let fps = Double(fpsNum) / Double(fpsDen)
         let timebase = Int(fps.rounded()), ntsc = fpsDen == 1001
         let rate = "<rate><timebase>\(timebase)</timebase><ntsc>\(ntsc ? "TRUE" : "FALSE")</ntsc></rate>"
-        func fr(_ s: Double) -> Int { Int((s * Double(timebase)).rounded()) }   // frames at the nominal rate, as FCP counts them
+        func fr(_ s: Double) -> Int { Int((s * fps).rounded()) }
         let outSize = p.outputSize(source: CGSize(width: first?.width ?? 1920, height: first?.height ?? 1080))
         let w = Int(outSize.width), h = Int(outSize.height)
 
@@ -60,13 +63,12 @@ public enum PremiereXML {
                        fileDur: va.duration, extra: motion)
             if aa.hasAudio {
                 a1 += clip(aa.name, start: s, end: e, inF: fr(c.srcIn),
-                           fileXML: file(aa.id, path: aa.path, duration: aa.duration, width: aa.width, height: aa.height, audio: true, video: true),
+                           fileXML: file(aa.id, path: aa.path, duration: aa.duration, width: aa.width, height: aa.height, audio: true, video: !aa.isAudioOnly),
                            fileDur: aa.duration)
             }
         }
         // V2 and up: B-roll on the track it sits on (an overlap on one track gets a track of its own above).
-        let maxTrack = p.overlays.map(\.videoTrack).max() ?? 2
-        var bLanes: [[(end: Int, xml: String)]] = Array(repeating: [], count: maxTrack - 1)
+        var bLanes: [Int: [(end: Int, xml: String)]] = [:]
         for (o, start) in p.placedOverlays.sorted(by: { $0.start < $1.start }) {
             guard let a = p.asset(o.assetId) else { continue }
             let len = min(o.duration, p.duration - start)
@@ -75,8 +77,14 @@ public enum PremiereXML {
             let x = clip(a.name, start: s, end: e, inF: fr(o.srcIn),
                          fileXML: file(a.id, path: a.path, duration: a.duration, width: a.width, height: a.height, audio: a.hasAudio, video: true), fileDur: a.duration,
                          extra: o.motion.map { Self.controls($0, src0: o.srcIn, frames: e - s, fr: fr) } ?? "")
-            let k = o.videoTrack - 2
-            if let i = bLanes[k].firstIndex(where: { $0.end <= s }) { bLanes[k][i].end = e; bLanes[k][i].xml += x } else { bLanes[k].append((e, x)) }
+            var lanes = bLanes[o.videoTrack] ?? []
+            if let i = lanes.firstIndex(where: { $0.end <= s }) {
+                lanes[i].end = e
+                lanes[i].xml += x
+            } else {
+                lanes.append((e, x))
+            }
+            bLanes[o.videoTrack] = lanes
         }
         // V3+: graphics, a new track wherever two overlap.
         var gLanes: [(end: Int, xml: String)] = []
@@ -99,15 +107,18 @@ public enum PremiereXML {
             guard e > s else { continue }
             let level = String(format: "%.4f", pow(10, snd.gainDb / 20))
             let gain = "<filter><effect><name>Audio Levels</name><effectid>audiolevels</effectid><effectcategory>audiolevels</effectcategory><effecttype>audiolevels</effecttype><mediatype>audio</mediatype><parameter><parameterid>level</parameterid><name>Level</name><valuemin>0</valuemin><valuemax>3.98109</valuemax><value>\(level)</value></parameter></effect></filter>"
+            let sourceLength = p.soundFiles.first { $0.path == snd.path }?.duration ?? Sound.probeDuration(snd.path) ?? snd.srcIn + snd.duration
             let x = clip(snd.name, start: s, end: e, inF: fr(snd.srcIn),
-                         fileXML: file("snd-" + snd.path, path: snd.path, duration: Sound.probeDuration(snd.path) ?? snd.srcIn + snd.duration, width: nil, height: nil, audio: true, video: false),
-                         fileDur: Sound.probeDuration(snd.path) ?? snd.srcIn + snd.duration, extra: gain)
+                         fileXML: file("snd-" + snd.path, path: snd.path, duration: sourceLength, width: nil, height: nil, audio: true, video: false),
+                         fileDur: sourceLength, extra: gain)
             if let i = sLanes.firstIndex(where: { $0.end <= s }) { sLanes[i].end = e; sLanes[i].xml += x } else { sLanes.append((e, x)) }
         }
 
         func track(_ items: String) -> String { "<track>\(items)<enabled>TRUE</enabled><locked>FALSE</locked></track>" }
         var video = track(v1)
-        for lanes in bLanes { video += lanes.isEmpty ? track("") : lanes.map { track($0.xml) }.joined() }
+        let maxTrack = bLanes.keys.max() ?? 2
+        let videoTracks = Array(2...min(maxTrack, 5)) + bLanes.keys.filter { $0 > 5 }.sorted()
+        for k in videoTracks { video += bLanes[k]?.map { track($0.xml) }.joined() ?? track("") }
         for l in gLanes { video += track(l.xml) }
         var audio = track(a1)
         for l in sLanes { audio += track(l.xml) }
