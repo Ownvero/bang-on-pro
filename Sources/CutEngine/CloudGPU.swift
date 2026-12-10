@@ -440,11 +440,22 @@ public enum CloudGPU {
     // MARK: - Higgsfield MCP Orchestration (Claude Code / Antigravity / Codex)
 
     /// Picks a CLI on this Mac that can execute Higgsfield MCP tools (`claude` has `claude.ai Higgsfield` connected via OAuth).
+    /// Release hardening: Cloud GPU rents paid hardware, so it only runs through Claude Code, whose
+    /// per-tool allowlist is verifiable. Antigravity needed --dangerously-skip-permissions and Codex
+    /// auto-approved actions, so neither may drive paid GPU actions.
     private static func mcpHostCLI() throws -> (provider: AIProvider, binary: String) {
+        guard experimentalEnabled else {
+            throw EngineError.other("Cloud GPU export is an experimental feature and is turned off. Enable it in Settings → Cloud GPU.")
+        }
         if let claude = Tools.find("claude") { return (.claude, claude) }
-        if let agy = Tools.find("agy") { return (.antigravity, agy) }
-        if let codex = Tools.find("codex") { return (.chatgpt, codex) }
-        throw EngineError.other("No MCP-capable AI CLI found. Connect Higgsfield MCP (\(mcpURL)) in Claude Code, Antigravity, or Codex.")
+        throw EngineError.other("Cloud GPU export needs Claude Code (claude) with Higgsfield MCP (\(mcpURL)) connected.")
+    }
+
+    private static let experimentalKey = "higgsfield.experimentalEnabled"
+    /// Off by default: the user must opt in before anything can rent a GPU or spend credits.
+    public static var experimentalEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: experimentalKey) }
+        set { UserDefaults.standard.set(newValue, forKey: experimentalKey) }
     }
 
     /// Runs a tightly tool-scoped read-only or GPU-control prompt against Higgsfield MCP.
@@ -459,24 +470,8 @@ public enum CloudGPU {
                 throw EngineError.toolFailed("Higgsfield MCP", r.status, String((r.stderr + r.stdout).suffix(800)))
             }
             return r.stdout
-        case .antigravity:
-            let input = try AIProvider.encodeAntigravityInput(prompt)
-            let r = try run(host.binary, ["--input-format", "stream-json", "--output-format", "stream-json",
-                                          "--dangerously-skip-permissions", "--print-timeout", "\(max(30, Int(timeout)))s"],
-                            stdin: input, timeout: timeout, cwd: cwd)
-            if let parsed = AIProvider.parseAntigravityStream(r.stdout), parsed.status == "SUCCESS" {
-                return parsed.response
-            }
-            throw EngineError.toolFailed("Higgsfield MCP (Antigravity)", r.status, String((r.stderr + r.stdout).suffix(800)))
-        case .chatgpt, .auto:
-            let out = NSTemporaryDirectory() + "boe_hf_\(UUID().uuidString).txt"
-            defer { try? FileManager.default.removeItem(atPath: out) }
-            let r = try run(host.binary, ["exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "--approve-for-me", "-C", cwd, "-o", out, "-"],
-                            stdin: prompt, timeout: timeout, cwd: cwd)
-            guard r.status == 0 else {
-                throw EngineError.toolFailed("Higgsfield MCP (Codex)", r.status, String((r.stderr + r.stdout).suffix(800)))
-            }
-            return (try? String(contentsOfFile: out, encoding: .utf8)) ?? r.stdout
+        case .antigravity, .chatgpt, .auto:
+            throw EngineError.other("Cloud GPU export needs Claude Code in this release.")
         }
     }
 
@@ -588,7 +583,7 @@ public enum CloudGPU {
             "mcp__claude_ai_Higgsfield__gpu_my",
             "mcp__claude_ai_Higgsfield__media_upload",
             "mcp__claude_ai_Higgsfield__media_confirm",
-            "Bash(curl:*)",
+            "Bash(curl -T:*)",
             "Bash(ls:*)",
             "Bash(test:*)"
         ]

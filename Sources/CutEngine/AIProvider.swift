@@ -200,6 +200,10 @@ public enum AIProvider: String, CaseIterable, Codable, Identifiable, Sendable {
         }
     }
 
+    /// Why Antigravity cannot run file/shell-tool agents in this release.
+    public static let antigravityToolsDisabled =
+        "Antigravity is text-only in this release: file and tool access needs a permission mode we can scope safely. Use Claude or ChatGPT for this step."
+
     /// Runs a prompt that needs read access to files/images in `cwd` (B-roll notes, reference video frames).
     public static func callWorkspaceRead(prompt: String, cwd: String, provider: AIProvider = .selected, timeout: TimeInterval = 900) throws -> (provider: AIProvider, text: String) {
         var errors: [String] = []
@@ -207,15 +211,9 @@ public enum AIProvider: String, CaseIterable, Codable, Identifiable, Sendable {
             do {
                 switch p {
                 case .antigravity:
-                    guard let agy = Tools.find("agy") else { throw EngineError.toolMissing("agy") }
-                    let input = try encodeAntigravityInput(prompt)
-                    let r = try run(agy, ["--input-format", "stream-json", "--output-format", "stream-json",
-                                          "--dangerously-skip-permissions", "--print-timeout", "\(max(60, Int(timeout)))s"],
-                                    stdin: input, timeout: timeout, cwd: cwd)
-                    if let parsed = parseAntigravityStream(r.stdout), parsed.status == "SUCCESS" {
-                        return (p, parsed.response)
-                    }
-                    throw EngineError.toolFailed("Antigravity", r.status, String((r.stderr + r.stdout).suffix(800)))
+                    // Release hardening: Antigravity has no verified scoped-permission mode, and file
+                    // access previously required --dangerously-skip-permissions. Text-only for now.
+                    throw EngineError.other(AIProvider.antigravityToolsDisabled)
 
                 case .claude:
                     guard let claude = Tools.find("claude") else { throw EngineError.toolMissing("claude") }
@@ -247,39 +245,17 @@ public enum AIProvider: String, CaseIterable, Codable, Identifiable, Sendable {
     public static func runDesignAgent(prompt: String, dir: String, hyperframes: String,
                                       provider: AIProvider = .selected, timeout: TimeInterval = 1800,
                                       progress: @escaping (String) -> Void) throws -> String {
-        let candidates = provider.candidateOrder()
+        // Antigravity is excluded from tool-using agents (no verified permission scoping).
+        let candidates = provider.candidateOrder().filter { $0 != .antigravity }
         guard let active = candidates.first(where: \.isInstalled) ?? candidates.first else {
-            throw EngineError.other("No AI CLI installed. Install Antigravity (agy), Claude (claude), or ChatGPT (codex).")
+            throw EngineError.other(provider == .antigravity
+                ? AIProvider.antigravityToolsDisabled
+                : "No AI CLI installed for motion graphics. Install Claude (claude) or ChatGPT (codex).")
         }
 
         switch active {
         case .antigravity:
-            guard let agy = Tools.find("agy") else {
-                throw EngineError.other("Antigravity CLI (agy) is not installed. Run: \(AIProvider.antigravity.installHint)")
-            }
-            let input = try encodeAntigravityInput(prompt)
-            var final = "", failed = false, errMsg = ""
-            let r = try runStreaming(agy, ["--input-format", "stream-json", "--output-format", "stream-json",
-                                           "--dangerously-skip-permissions", "--print-timeout", "\(max(60, Int(timeout)))s"],
-                                     stdin: input, timeout: timeout, cwd: dir) { line in
-                guard let d = line.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-                      let event = o["event"] as? String else { return }
-                if event == "result", let res = o["result"] as? [String: Any] {
-                    final = (res["response"] as? String) ?? final
-                    let status = (res["status"] as? String) ?? "SUCCESS"
-                    failed = status != "SUCCESS"
-                    errMsg = (res["error"] as? String) ?? ""
-                } else if event == "step_update", let step = o["step_update"] as? [String: Any] {
-                    let stype = (step["step_type"] as? String ?? "").lowercased()
-                    if stype.contains("write") || stype.contains("edit") { progress("Designing with Antigravity") }
-                    else if stype.contains("command") || stype.contains("shell") { progress("Checking & reviewing frames") }
-                    else if stype.contains("read") { progress("Reading brief & frames") }
-                }
-            }
-            if r.status != 0 || failed {
-                throw EngineError.toolFailed("Antigravity design agent", r.status, String((errMsg.isEmpty ? (final.isEmpty ? r.stderr : final) : errMsg).suffix(1500)))
-            }
-            return final.split(separator: "\n").last.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? "Done"
+            throw EngineError.other(AIProvider.antigravityToolsDisabled)
 
         case .claude:
             guard let claude = Tools.find("claude") else {

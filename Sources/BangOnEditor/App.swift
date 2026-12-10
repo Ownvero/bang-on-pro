@@ -100,7 +100,7 @@ struct BangOnEditorApp: App {
             CommandMenu("Export") {
                 Button("Movie — HEVC, full resolution…") { store.exportMovie(.hevcHigh) }.keyboardShortcut("e")
                 Button("Movie — ProRes 422 master…") { store.exportMovie(.proResMaster) }
-                Button("Export on Higgsfield GPU…") { store.openCloudGPUExport() }.keyboardShortcut("e", modifiers: [.command, .shift]).disabled(store.project == nil)
+                Button("Export on Higgsfield GPU (Experimental)…") { store.openCloudGPUExport() }.keyboardShortcut("e", modifiers: [.command, .shift]).disabled(store.project == nil || !CloudGPU.experimentalEnabled)
                 Divider()
                 Button("Timeline for Premiere / Resolve (XML)…") { store.exportPremiere() }
                 Button("Timeline for Resolve (OTIO)…") { store.exportTimeline() }
@@ -210,6 +210,7 @@ struct SettingsView: View {
     @State private var checks: [Tools.ToolCheck] = []
     @State private var hfKeyID = CloudGPU.apiCredentials?.keyID ?? ""
     @State private var hfKeySecret = CloudGPU.apiCredentials?.keySecret ?? ""
+    @State private var cloudGPUEnabled = CloudGPU.experimentalEnabled
     @State private var hfSaved = false
     @State private var hfSettings = CloudGPU.savedSettings
     @State private var mcpStatus = CloudGPU.checkMCPStatus()
@@ -239,7 +240,11 @@ struct SettingsView: View {
                     }
                 }
             }
-            Section("Cloud GPU (Higgsfield)") {
+            Section("Cloud GPU (Higgsfield) — Experimental") {
+                Toggle("Enable experimental Cloud GPU export (rents paid GPUs and spends Higgsfield credits)", isOn: $cloudGPUEnabled)
+                    .onChange(of: cloudGPUEnabled) { _, on in CloudGPU.experimentalEnabled = on }
+                Text("Off by default. Requires Claude Code with Higgsfield MCP. You approve an hourly credit cap before each export.")
+                    .font(.caption).foregroundStyle(.secondary)
                 HStack(spacing: 8) {
                     Image(systemName: mcpStatus.hasAny ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                         .foregroundStyle(mcpStatus.hasAny ? .green : .orange)
@@ -488,7 +493,8 @@ struct ContentView: View {
                     Button("Movie — HEVC, full resolution") { store.exportMovie(.hevcHigh) }
                     Button("Movie — ProRes 422 master") { store.exportMovie(.proResMaster) }
                     Divider()
-                    Button("Export on Higgsfield GPU…") { store.openCloudGPUExport() }
+                    Button("Export on Higgsfield GPU (Experimental)…") { store.openCloudGPUExport() }
+                        .disabled(!CloudGPU.experimentalEnabled)
                     Divider()
                     Button("Timeline for Premiere / Resolve (XML)") { store.exportPremiere() }
                     Button("Timeline for Resolve (OTIO)") { store.exportTimeline() }

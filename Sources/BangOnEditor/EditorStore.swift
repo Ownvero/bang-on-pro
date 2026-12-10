@@ -1679,7 +1679,7 @@ final class EditorStore: ObservableObject {
     // MARK: - Higgsfield Cloud GPU Export
 
     func openCloudGPUExport() {
-        guard project != nil else { return }
+        guard project != nil, CloudGPU.experimentalEnabled else { return }
         prepareCloudBundlePreview(preset: .hevcHigh)
         showCloudGPUExport = true
     }
