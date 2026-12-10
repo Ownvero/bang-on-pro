@@ -46,6 +46,7 @@ final class AIProviderTests: XCTestCase {
         let filesystem = try XCTUnwrap(args.first { $0.hasPrefix("permissions.editor.filesystem=") })
         XCTAssertTrue(filesystem.contains("\"\(dir)\"=\"write\""))
         XCTAssertTrue(filesystem.contains("\"\(dir)/.git\"=\"deny\""))
+        XCTAssertTrue(filesystem.contains("\"/opt/homebrew/Cellar\"=\"read\""))
         XCTAssertFalse(filesystem.contains(":workspace_roots"))
     }
 
@@ -59,6 +60,8 @@ final class AIProviderTests: XCTestCase {
         XCTAssertEqual(sandbox["enabled"] as? Bool, true)
         XCTAssertEqual(sandbox["failIfUnavailable"] as? Bool, true)
         XCTAssertEqual(sandbox["allowUnsandboxedCommands"] as? Bool, false)
+        let filesystem = try XCTUnwrap(sandbox["filesystem"] as? [String: Any])
+        XCTAssertTrue((filesystem["allowRead"] as? [String])?.contains("/opt/homebrew/Cellar") == true)
         let permissions = try XCTUnwrap(settings["permissions"] as? [String: Any])
         XCTAssertEqual(permissions["blockWritesOutsideWorkingDirectories"] as? Bool, true)
         XCTAssertEqual(permissions["blockReadsOutsideWorkingDirectories"] as? Bool, true)

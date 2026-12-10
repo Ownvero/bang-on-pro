@@ -150,7 +150,10 @@ public enum AIProvider: String, CaseIterable, Codable, Identifiable, Sendable {
 
     private static let runtimePaths = [
         ".npm/_npx", ".npm/_cacache", ".cache/hyperframes", "Library/Caches/puppeteer",
-    ].map { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent($0).path }
+    ].map { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent($0).path } + [
+        // Graphics tools installed by Homebrew link to libraries outside bin.
+        "/opt/homebrew/opt", "/opt/homebrew/Cellar", "/usr/local/opt", "/usr/local/Cellar",
+    ]
 
     private static var workerEnvironment: [String: String] {
         let safe = Set(["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE"])
