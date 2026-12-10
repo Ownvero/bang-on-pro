@@ -127,16 +127,19 @@ final class FinishTests: XCTestCase {
     }
 
     func testLibrarySoundsAreCopiedIntoTheProject() throws {
-        let lib = NSHomeDirectory() + "/Music/boe-test-\(UUID().uuidString)"
-        let proj = NSTemporaryDirectory() + "p-\(UUID().uuidString)"
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("boe-sounds-\(UUID().uuidString)")
+        let lib = fixture.appendingPathComponent("Library").path
+        let proj = fixture.appendingPathComponent("Project").path
+        defer { try? FileManager.default.removeItem(at: fixture) }
         try FileManager.default.createDirectory(atPath: lib, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(atPath: proj, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(atPath: lib) }
         try Data([1, 2, 3]).write(to: URL(fileURLWithPath: lib + "/Whoosh 1.wav"))
         var p = project()
         p.soundFiles = [SoundFile(path: lib + "/Whoosh 1.wav", duration: 1)]
         p.sounds = [SoundClip(kind: .sfx, path: lib + "/Whoosh 1.wav", duration: 1, anchorAsset: "a", anchorSource: 2)]
-        XCTAssertEqual(SoundLibrary.adopt(&p, projectDir: proj), 1)
+        XCTAssertEqual(SoundLibrary.adopt(&p, projectDir: proj, libraryFolders: []), 0)
+        XCTAssertEqual(p.soundFiles[0].path, lib + "/Whoosh 1.wav")
+        XCTAssertEqual(SoundLibrary.adopt(&p, projectDir: proj, libraryFolders: [lib]), 1)
         XCTAssertEqual(p.soundFiles[0].path, proj + "/sfx/Whoosh 1.wav")
         XCTAssertEqual(p.sounds[0].path, proj + "/sfx/Whoosh 1.wav")
         XCTAssertTrue(FileManager.default.fileExists(atPath: proj + "/sfx/Whoosh 1.wav"))

@@ -152,8 +152,13 @@ public struct SoundLibrary: Codable {
     /// edit at the copies, so a project never depends on Downloads (or its privacy prompt) and moves as one folder.
     @discardableResult
     public static func adopt(_ p: inout Project, projectDir: String) -> Int {
+        adopt(&p, projectDir: projectDir, libraryFolders: defaultFolders + cached().folders)
+    }
+
+    @discardableResult
+    static func adopt(_ p: inout Project, projectDir: String, libraryFolders: [String]) -> Int {
         let fm = FileManager.default, dest = projectDir + "/sfx"
-        let roots = (defaultFolders + cached().folders).map { $0.hasSuffix("/") ? $0 : $0 + "/" }
+        let roots = libraryFolders.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
         var moved: [String: String] = [:]
         for f in p.soundFiles where !f.path.hasPrefix(projectDir + "/") && roots.contains(where: { f.path.hasPrefix($0) }) {
             try? fm.createDirectory(atPath: dest, withIntermediateDirectories: true)
