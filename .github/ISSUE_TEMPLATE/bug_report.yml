@@ -1,0 +1,33 @@
+name: Bug report
+description: Something in Bang On Pro doesn't work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Security problem? Please report it privately (see SECURITY.md) instead. Never paste API keys or tokens."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and chip (Apple silicon / Intel)
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log output (remove any keys, tokens or personal data)
+      render: text

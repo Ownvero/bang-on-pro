@@ -1,6 +1,6 @@
 # Bang On Pro
 
-An open-source, native macOS AI-first video editor for talking-head, YouTube, and podcast shoots — with a Premiere-style timeline, real Effect Controls, selectable AI backends (**Antigravity**, **Claude**, **ChatGPT**), on-demand **Higgsfield Cloud GPU** exporting, and round-trip XML/OTIO export to Premiere Pro and DaVinci Resolve.
+An open-source, native macOS AI-first video editor for talking-head, YouTube, and podcast shoots — with a Premiere-style timeline, real Effect Controls, selectable AI backends (**Antigravity**, **Claude**, **ChatGPT**), experimental, opt-in **Higgsfield Cloud GPU** exporting, and round-trip XML/OTIO export to Premiere Pro and DaVinci Resolve.
 
 Drop in your raw clips, let the editor cut dead air, retakes, and flubs cleanly on measured audio pauses, direct edits in plain English, and fine-tune everything directly on the timeline.
 
@@ -25,18 +25,26 @@ Drop in your raw clips, let the editor cut dead air, retakes, and flubs cleanly 
   - **Claude (`claude`):** [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`npm install -g @anthropic-ai/claude-code && claude login`)
   - **ChatGPT (`codex`):** OpenAI Codex CLI (`npm install -g @openai/codex && codex login`)
 - **Optional:**
-  - **Higgsfield Cloud GPU Exporting:** Connect the official Higgsfield MCP (`https://mcp.higgsfield.ai/mcp`) via OAuth in Claude Code, Antigravity, or Codex — no API key needed (optional prepaid API key from [open.higgsfield.ai](https://open.higgsfield.ai) is also supported in **Settings**)
+  - **Higgsfield Cloud GPU Exporting (experimental, opt-in):** Connect the official Higgsfield MCP (`https://mcp.higgsfield.ai/mcp`) via OAuth in Claude Code — no API key needed (optional prepaid API key from [open.higgsfield.ai](https://open.higgsfield.ai) is also supported in **Settings**)
   - **Node.js (`brew install node`):** For custom AI-designed HyperFrames motion graphics
   - **Free [Pexels API key](https://www.pexels.com/api/):** Configured in **Settings** for automatic stock B-roll
 
-## Higgsfield Cloud GPU Exporting
+## Higgsfield Cloud GPU Exporting (Experimental)
+
+> **Experimental and off by default.** Cloud GPU export rents paid hardware and spends Higgsfield credits. Turn it on in **Settings → Cloud GPU (Higgsfield) — Experimental**. It runs only through **Claude Code** with a fixed per-tool allowlist; Antigravity and Codex can't drive paid GPU actions in this release.
 
 Bang On Pro can offload exports to an on-demand **Higgsfield NVIDIA GPU** (`L40S`, `H100`, `B200`, `B300`, etc.) using NVIDIA **NVENC** (`hevc_nvenc` / `h264_nvenc`):
 
-1. Connect the Higgsfield MCP server (`https://mcp.higgsfield.ai/mcp`) in **Claude Code**, **Antigravity** (`~/.gemini/config/mcp_config.json`), or **Codex** (`codex mcp add higgsfield --url https://mcp.higgsfield.ai/mcp`).
+1. Connect the Higgsfield MCP server (`https://mcp.higgsfield.ai/mcp`) in **Claude Code**, then enable the experimental toggle in Settings.
 2. Open a project in Bang On Pro and press **`⇧⌘E`** (or **Export › Export on Higgsfield GPU…**).
 3. Click **Load Live GPUs** (free, read-only) to inspect live GPU tiers and credit pricing, set your **Max Credits / Hour Cap**, and click **Rent GPU & Export…**.
 4. Bang On Pro generates a self-contained NVENC FFmpeg render bundle, caches source media in `/workspace` (skipping already-uploaded clips on re-exports), renders on the GPU, downloads the finished file, and **auto-stops the GPU immediately** to halt billing. A red **`GPU Live · Stop`** kill switch stays visible in the top toolbar whenever a GPU box is active.
+
+## Security & Known Limitations
+
+- AI CLIs never run with permission-bypass flags. **Antigravity is text-only** in this release: steps that need file or tool access (workspace reads, motion-graphics design) use Claude or ChatGPT.
+- Pexels and Higgsfield keys are stored in `~/Library/Application Support/BangOnEditor/` with owner-only permissions, not yet in the macOS Keychain.
+- Report security issues privately: see [SECURITY.md](SECURITY.md).
 
 ## Build & Run
 
