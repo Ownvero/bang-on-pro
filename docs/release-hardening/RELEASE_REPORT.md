@@ -7,7 +7,7 @@ every item below that needs a decision is listed under **Owner actions**.
 |---|---|---|
 | Repository | `Ownvero/nextdraft` | `Ownvero/bang-on-pro` |
 | Branch | `release-hardening` (pushed) | `release-hardening` (pushed) |
-| Code commit assessed | `0292ad5` | `8e773e1` |
+| Code commit assessed | see branch head (Postiz removed after `0292ad5`) | `8e773e1` |
 | Base | local `main` at `c454515` (Postiz integration) | `main` at `4da22cc` |
 | **Verdict** | **GO, conditional on owner actions** | **GO for source release; binary NO-GO until Developer ID signing** |
 
@@ -41,7 +41,7 @@ Secret values are never reproduced here.
 | ND-17 | Low | Read-modify-write of `db.json` across `await` can lose concurrent updates | `src/lib/store.ts` and API routes | Two simultaneous saves: last writer wins | Not changed (would need a write queue / per-field updates) | n/a | OPEN |
 | ND-18 | Low | Provider error text may echo a token back to the UI | `src/lib/redact.ts` (`scrubSecretsFromText` exists, not wired into every provider error path) | Provider-dependent | Helper and test exist; wire into error responses next | `redact.test.ts` covers the helper | OPEN |
 | ND-19 | Low | Untrusted content (email, research, Postiz captions, transcripts) is not uniformly delimited in chat-agent prompts | `src/lib/agents.ts` | Prompt injection could steer replies | Mitigated by ND-05/ND-06 (no shell, scoped reads, minimal env); video agent tells the model to treat media text as data | n/a | MITIGATED |
-| ND-20 | Info | Postiz integration commit `c454515` is not on `origin/main` | n/a | `git branch -r --contains c454515` → only `origin/release-hardening` | Not recreated (as instructed); it ships when `release-hardening` is merged | Branch contains it | OWNER ACTION |
+| ND-20 | Info | Postiz integration removed at the owner's request: it could not supply follower totals or posts made outside Postiz | `src/lib/postiz.ts` (deleted), analytics, publish, agents, dashboard, Plugins and Publish tabs, settings | n/a | All Postiz code, settings and UI removed; a stored Postiz URL/key is purged from `db.json` and backups on the next save | `store.test.ts` "Postiz removal"; no Postiz key left in `db.json` or backups; clean build | DONE (owner should revoke the Postiz API key in Postiz) |
 
 ### Bang On Pro
 
@@ -71,7 +71,7 @@ Secret values are never reproduced here.
 
 **Nextdraft** (clean clone of `release-hardening`):
 - `npm ci`: 157 packages, no install scripts (`.npmrc ignore-scripts`)
-- `npm run typecheck`: clean; `npm test`: 27/27 passing (security + interop); `next build`: compiled successfully
+- `npm run typecheck`: clean; `npm test`: 28/28 passing (security + interop); `next build`: compiled successfully
 - `npm audit` (all deps): 0 vulnerabilities
 - HTTP acceptance against `next start` on 127.0.0.1: 25 checks passed (auth, cookie flags, DNS rebinding, CSRF, redaction, file modes, path traversal, removed route, OAuth XSS and state, updater, security headers, loopback-only listener)
 - Nextdraft.app rebuilt and relaunched: signs in automatically and shows live data
@@ -89,7 +89,7 @@ These need live credentials or would act on real accounts. They are **not** mark
 
 | Feature | Product | Status |
 |---|---|---|
-| Postiz analytics on the dashboard (Instagram, TikTok) | Nextdraft | Read-only: observed working in the owner's running instance; publishing via Postiz not exercised: PROVIDER_BLOCKED |
+| Postiz | Nextdraft | Removed from this release |
 | Instagram Reels publish (cloudflared + Graph API) | Nextdraft | PROVIDER_BLOCKED (would post to a real account) |
 | TikTok OAuth connect and sync | Nextdraft | PROVIDER_BLOCKED (state and escaping verified offline) |
 | YouTube, X, Gmail, Telegram integrations | Nextdraft | PROVIDER_BLOCKED |
@@ -116,12 +116,13 @@ with `SHA256SUMS`: source archives of both branches and `Bang On Pro.app` (arm64
 
 1. Review and merge `release-hardening` into `main` for each repo (PR links:
    https://github.com/Ownvero/nextdraft/pull/new/release-hardening,
-   https://github.com/Ownvero/bang-on-pro/pull/new/release-hardening). This also lands Postiz `c454515`.
+   https://github.com/Ownvero/bang-on-pro/pull/new/release-hardening).
 2. Enable GitHub **private vulnerability reporting** on both repos (`SECURITY.md` points to it).
 3. Bang On Pro binary: sign with a Developer ID and notarize before distributing the `.app`; until then ship source only.
 4. Decide on ND-16 / BOP-05 (Keychain) and ND-17 (write queue) for the next release.
-5. Confirm `Sounds/` provenance (BOP-07) and pin the HyperFrames runtime in `make-app.sh` (BOP-06).
-6. Tag the releases after merge (not done here).
+5. Revoke the Postiz API key in your Postiz account (Nextdraft no longer uses it).
+6. Confirm `Sounds/` provenance (BOP-07) and pin the HyperFrames runtime in `make-app.sh` (BOP-06).
+7. Tag the releases after merge (not done here).
 
 No credential rotation is required for committed secrets (none were found). The Nextdraft local
 session token that reached a local log during this work has already been rotated.
