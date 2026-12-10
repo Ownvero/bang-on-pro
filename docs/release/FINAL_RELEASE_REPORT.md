@@ -1,5 +1,13 @@
 # Bang On Pro final release report
 
+## 1.0.0 source release approval — 10 December 2026
+
+**GO for the 1.0.0 source release.** The exact versioned product snapshot tested on Apple M4, macOS 27.2.1, is `d473fa307e9f33746b1c6977f985ab8171813d57`. This evidence update changes documentation only. The [GitHub release](https://github.com/Ownvero/bang-on-pro/releases/tag/v1.0.0) carries the versioned source archives and the SHA-256 manifest. The approved candidate is integrated into `main`.
+
+The versioned checkout passed `swift package resolve`, `swift build -c release`, `bash scripts/make-app.sh` and all 119 XCTest cases with no skips. The suite used the NextDraft interchange fixture, transparent ProRes sample and a synthetic 4096-pixel proxy fixture. The native proxy benchmark measured 99 ms per frame for the original and 50 ms for the proxy. The 1.0.0 bundle passed local signature and metadata verification and opened the fixture in the native editor. The prior product verification below covers real Codex motion graphics, WebKit preview, H.264, HEVC and ProRes movie export, Premiere XML and OTIO generation, and unchanged original footage. The product code is unchanged from that verified snapshot. The tracked-source secret scan passed.
+
+Claude Code authenticated and reached Anthropic through the native graphics workflow. The account's weekly usage allowance had been reached, preventing a completed live Claude render. The failed attempt preserved the existing project graphic. The owner authorised source publication with the live Claude result pending and excluded Premiere host import from this pass. Resolve was unavailable locally. No Developer ID identity was available for this run. This is a source distribution.
+
 ## Interactive macOS verification follow-up — 10 December 2026
 
 **NO-GO for `v1.0.0`.** The internal release candidate remains `0.1.0`. The exact tested product commit is `c86bdfdf14a004b784b59f8672837dfe5a1ba81b` on `release-candidate`, tree `add608f88399e464f797c8966a810c8e81c3b356`. The internal source archive has SHA-256 `877f30eb757eb9510e84f13facc8a718dfc7509fc1811d371339eea99b2bba6e`. Remote `main` remains `baaf2a7df64d6248adcfc9528bcc5671302012aa`. There is no public release or tag.
