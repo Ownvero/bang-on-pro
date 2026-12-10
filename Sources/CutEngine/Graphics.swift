@@ -226,7 +226,8 @@ public enum GraphicStudio {
         // dependency resolution out of the composition folder.
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let env = ["HOME": home, "HYPERFRAMES_CONFIG_DIR": isolated.appendingPathComponent("hyperframes-config").path,
-                   "HYPERFRAMES_CHROME_SANDBOX": "1", "HYPERFRAMES_NO_PREVIEW_DISCOVERY": "1"]
+                   "HYPERFRAMES_CHROME_SANDBOX": "1", "HYPERFRAMES_NO_PREVIEW_DISCOVERY": "1",
+                   "HYPERFRAMES_NO_TELEMETRY": "1"]
         let npm = ["--yes", "--ignore-scripts", "--userconfig=" + isolated.appendingPathComponent("npmrc").path,
                    "--globalconfig=/dev/null", "--registry=https://registry.npmjs.org/", "--package=" + hyperframes,
                    "--", "hyperframes"]
