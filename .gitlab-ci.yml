@@ -98,7 +98,12 @@ build-windows:
   timeout: 2h
   variables:
     XWIN_ACCEPT_LICENSE: "1"
-    XWIN_ARCH: x86_64
+    XWIN_CACHE_DIR: $CI_PROJECT_DIR/.xwin-cache
+  # Microsoft's files take ten minutes to download; keep them, also when the build fails
+  cache:
+    key: xwin-16-x86_64
+    paths: [.xwin-cache]
+    when: always
   script:
     - export DEBIAN_FRONTEND=noninteractive
     - apt-get update -qq

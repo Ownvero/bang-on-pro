@@ -5,11 +5,14 @@
 #
 # cargo-xwin downloads Microsoft's CRT and Windows SDK. Setting XWIN_ACCEPT_LICENSE=1 accepts their
 # licence: https://go.microsoft.com/fwlink/?LinkId=2086102
+# That licence is the one for the Visual Studio 2019 files, so XWIN_VERSION must stay 16; 17 (the
+# tool's default) and later have other terms.
 #
 # Result: target/x86_64-pc-windows-msvc/release/filmcraft.exe
 set -euo pipefail
 
 TARGET=x86_64-pc-windows-msvc
+export XWIN_VERSION=16 XWIN_ARCH=x86_64
 WORK="$PWD/target/windows-cross"
 mkdir -p "$WORK"
 VERSION="$(awk '/^\[/ { p = ($0 == "[workspace.package]") } p && $1 == "version" { gsub(/[" ]/, "", $3); print $3; exit }' Cargo.toml)"
@@ -49,14 +52,12 @@ RC
 export RUSTFLAGS="-C target-feature=+crt-static"
 
 # Fail in the first minutes, not the last, when the compiler, the SDK or the resource don't work.
-if [[ ! -f "$WORK/check/ok" ]]; then
-  rm -rf "$WORK/check"
-  cargo new --quiet --vcs none --name linkcheck "$WORK/check"
-  echo '[workspace]' >>"$WORK/check/Cargo.toml"
-  (cd "$WORK/check" && CARGO_TARGET_DIR="$WORK/check/target" cargo xwin rustc --release --target "$TARGET" -- -C link-arg="$WORK/app.res")
-  llvm-readobj --coff-resources "$WORK/check/target/$TARGET/release/linkcheck.exe" | grep VERSIONINFO >/dev/null
-  touch "$WORK/check/ok"
-fi
+# Outside the workspace, so the test program doesn't pick up its settings.
+CHECK="$(mktemp -d)"
+cargo new --quiet --vcs none --name linkcheck "$CHECK/linkcheck"
+(cd "$CHECK/linkcheck" && CARGO_TARGET_DIR="$CHECK/target" cargo xwin rustc --release --target "$TARGET" -- -C link-arg="$WORK/app.res")
+llvm-readobj --coff-resources "$CHECK/target/$TARGET/release/linkcheck.exe" | grep VERSIONINFO >/dev/null
+rm -rf "$CHECK"
 echo "early check passed: compiler, Windows SDK, icon and version all work"
 
 cargo xwin rustc --release --locked -p filmcraft --bin filmcraft --features filmcraft/neural-voices --target "$TARGET" -- -C link-arg="$WORK/app.res"
