@@ -1,0 +1,154 @@
+# Builds the Linux and Windows downloads with the same steps and file names as
+# .github/workflows/bang-on-pro-release.yml, checks that each one starts, and adds it to the
+# GitLab release. The macOS .dmg is built with packaging/macos/package.sh on a Mac: GitLab's Mac
+# machines are not part of the free plan.
+#
+# Runs for v* tags, or by hand: Build > Pipelines > New pipeline. Never on ordinary pushes, to
+# save the free plan's monthly compute minutes.
+spec:
+  inputs:
+    tag:
+      description: "Release tag to build and publish (empty: the tag this pipeline runs for)"
+      default: ""
+    platforms:
+      description: "What to build"
+      default: "all"
+      options: ["all", "linux", "windows"]
+---
+workflow:
+  name: "Release $RELEASE_TAG ($[[ inputs.platforms ]])"
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/ && "$[[ inputs.tag ]]" == ""
+      variables:
+        RELEASE_TAG: $CI_COMMIT_TAG
+    - if: ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && "$[[ inputs.tag ]]" =~ /^v/
+      variables:
+        RELEASE_TAG: "$[[ inputs.tag ]]"
+
+stages: [build, test, publish]
+
+variables:
+  GIT_DEPTH: "1"
+  CARGO_NET_RETRY: "5"
+  CARGO_TERM_COLOR: never
+
+.linux:
+  rules:
+    - if: '"$[[ inputs.platforms ]]" != "windows"'
+.windows:
+  rules:
+    - if: '"$[[ inputs.platforms ]]" != "linux"'
+
+build-linux:
+  extends: .linux
+  stage: build
+  image: ubuntu:24.04
+  tags: [saas-linux-medium-amd64]
+  timeout: 2h
+  script:
+    - export DEBIAN_FRONTEND=noninteractive
+    - apt-get update -qq
+    - apt-get install -y -qq build-essential ca-certificates curl git
+    - apt-get install -y -qq pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev libasound2-dev libgl1-mesa-dev
+    # the source exactly as tagged, even when a newer copy of this file runs it
+    - git fetch --depth 1 origin "refs/tags/$RELEASE_TAG" && git checkout -q FETCH_HEAD
+    - export FILMCRAFT_BUILD_SHA="$(git rev-parse HEAD)" FILMCRAFT_BUILD_DATE="$(date -u +%Y-%m-%d)"
+    - curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+    - . "$HOME/.cargo/env"
+    - cargo build --release --locked -p filmcraft --features filmcraft/neural-voices
+    - |
+      STAGE="upload/Bang-On-Pro-Linux-x64"
+      mkdir -p "$STAGE/music"
+      cp target/release/filmcraft "$STAGE/bang-on-pro"
+      chmod 755 "$STAGE/bang-on-pro"
+      cp assets/music/*.mp3 assets/music/*.attribution assets/music/LICENSE.txt "$STAGE/music/"
+      cp README.md LICENSE-MIT LICENSE-APACHE NOTICE "$STAGE/"
+      tar -czf upload/Bang-On-Pro-Linux-x64.tar.gz -C upload Bang-On-Pro-Linux-x64
+      ls -l upload
+  artifacts:
+    paths: [upload/Bang-On-Pro-Linux-x64.tar.gz]
+    expire_in: 1 week
+
+test-linux:
+  extends: .linux
+  stage: test
+  needs: [build-linux]
+  image: ubuntu:24.04
+  timeout: 15m
+  script:
+    - export DEBIAN_FRONTEND=noninteractive
+    - apt-get update -qq
+    # a virtual screen and a software graphics driver; the rest is what a desktop already has
+    - apt-get install -y -qq python3 xvfb mesa-vulkan-drivers libvulkan1 libasound2t64 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libx11-6 libx11-xcb1 libxcb1 libxcursor1 libxrandr2 libxi6 libfontconfig1 libfreetype6 libgl1
+    - tar -xzf upload/Bang-On-Pro-Linux-x64.tar.gz
+    - (! ldd Bang-On-Pro-Linux-x64/bang-on-pro | grep "not found")
+    - xvfb-run -a -s "-screen 0 1600x1000x24" python3 packaging/smoke-test.py Bang-On-Pro-Linux-x64/bang-on-pro smoke/linux.png
+  artifacts:
+    when: always
+    paths: [smoke/]
+    expire_in: 1 week
+
+build-windows:
+  extends: .windows
+  stage: build
+  tags: [saas-windows-medium-amd64]
+  timeout: 3h
+  variables:
+    RUSTFLAGS: "-C target-feature=+crt-static"
+  script:
+    - $ErrorActionPreference = "Stop"; $ProgressPreference = "SilentlyContinue"
+    - git config core.longpaths true
+    - git fetch --depth 1 origin "refs/tags/$env:RELEASE_TAG"
+    - git checkout -q FETCH_HEAD
+    - $env:FILMCRAFT_BUILD_SHA = (git rev-parse HEAD); $env:FILMCRAFT_BUILD_DATE = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
+    - Invoke-WebRequest -UseBasicParsing https://win.rustup.rs/x86_64 -OutFile rustup-init.exe
+    - .\rustup-init.exe -y -q --profile minimal --default-host x86_64-pc-windows-msvc --default-toolchain stable
+    - $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+    # fail in seconds, not after an hour, if the machine has no Microsoft linker
+    - Set-Content -Encoding ascii linkcheck.rs "fn main() {}"
+    - rustc linkcheck.rs -o linkcheck.exe
+    - cargo build --release --locked -p filmcraft --features filmcraft/neural-voices --target x86_64-pc-windows-msvc
+    - |
+      $stage = "upload\Bang-On-Pro-Windows-x64"
+      New-Item -ItemType Directory -Force -Path "$stage\music" | Out-Null
+      Copy-Item "target\x86_64-pc-windows-msvc\release\filmcraft.exe" "$stage\Bang On Pro.exe"
+      Copy-Item "assets\music\*.mp3", "assets\music\*.attribution", "assets\music\LICENSE.txt" "$stage\music\"
+      Copy-Item "README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE" "$stage\"
+      Compress-Archive -Path "$stage\*" -DestinationPath "upload\Bang-On-Pro-Windows-x64.zip" -Force
+      Get-ChildItem upload
+  artifacts:
+    paths: [upload/Bang-On-Pro-Windows-x64.zip]
+    expire_in: 1 week
+
+test-windows:
+  extends: .windows
+  stage: test
+  needs: [build-windows]
+  tags: [saas-windows-medium-amd64]
+  timeout: 20m
+  script:
+    - powershell -NoProfile -ExecutionPolicy Bypass -File packaging\smoke-test.ps1 upload\Bang-On-Pro-Windows-x64.zip smoke
+  artifacts:
+    when: always
+    paths: [smoke/]
+    expire_in: 1 week
+
+.publish:
+  stage: publish
+  image:
+    name: alpine:3.22
+  timeout: 15m
+  resource_group: release
+  script:
+    - apk add -q curl
+    - sh packaging/gitlab-publish.sh "$RELEASE_TAG" "upload/$FILE" "$LABEL"
+
+publish-linux:
+  extends: [.publish, .linux]
+  needs: [build-linux, test-linux]
+  variables: { FILE: Bang-On-Pro-Linux-x64.tar.gz, LABEL: "Linux (64-bit)" }
+
+publish-windows:
+  extends: [.publish, .windows]
+  needs: [build-windows, test-windows]
+  variables: { FILE: Bang-On-Pro-Windows-x64.zip, LABEL: "Windows (64-bit)" }
