@@ -107,43 +107,52 @@ fn secondary_generators(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, p
     y + pill_h + 24.0
 }
 
-/// Compact AI Assistant & Motion Graphics readiness bar so new users immediately see what is ready
-/// and get a one-click Download / Install prompt if Node.js or HyperFrames is missing.
+/// A small button whose right edge is at `right`. Returns its rect and whether it was clicked.
+#[cfg(not(target_arch = "wasm32"))]
+fn button(app: &mut FilmcraftApp, ui: &egui::Ui, right: f32, top: f32, id: &str, label: &str, primary: bool) -> (Rect, egui::Response) {
+    let t = app.tokens;
+    let (font, color) = if primary { (Tokens::semibold(12.0), Color32::WHITE) } else { (Tokens::ui(12.0), t.text) };
+    let g = ui.painter().layout_no_wrap(label.to_string(), font, color);
+    let w = g.size().x + 22.0;
+    let r = Rect::from_min_size(pos2(right - w, top), vec2(w, 28.0));
+    let resp = ui.interact(r, egui::Id::unique(("imp-btn", id)), Sense::click());
+    app.auto.add(id, r, label);
+    let fill = match (primary, resp.hovered()) {
+        (true, false) => Color32::from_rgb(0xe8, 0x25, 0x2f),
+        (true, true) => Color32::from_rgb(0xff, 0x3b, 0x45),
+        (false, true) => t.hover,
+        (false, false) => t.field_bg,
+    };
+    ui.painter().rect_filled(r, 5.0, fill);
+    ui.painter().galley(pos2(r.min.x + 11.0, r.center().y - g.size().y / 2.0), g, color);
+    (r, resp)
+}
+
+/// The AI the user works with, or a card for each one to connect, so that a new user can sign in
+/// without looking for the AI Assistant tab first. Then a one-click Download / Install prompt if
+/// Node.js or HyperFrames is missing.
 #[cfg(not(target_arch = "wasm32"))]
 fn ai_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, pad: f32, y: f32) -> f32 {
     use filmcraft_assistant::{GraphicsStatus, NODE_DOWNLOAD_URL, Provider, Status};
     let ctx = ui.ctx().clone();
     app.assistant.chat.check_once(move || ctx.request_repaint());
-    let ready: Vec<&str> = Provider::ALL.into_iter().filter(|&p| app.assistant.chat.status(p) == Some(Status::Ready)).map(Provider::label).collect();
-    let checking = app.assistant.chat.checking();
     let gfx = app.assistant.chat.graphics_status();
     let installing = app.assistant.chat.graphics_installing();
     let gfx_err = app.assistant.chat.graphics_error().map(str::to_string);
-    let gfx_ready = gfx == Some(GraphicsStatus::Ready);
-    let (dot, msg) = if !ready.is_empty() {
-        let suffix = if gfx_ready { " · Motion graphics ready" } else { "" };
-        (Color32::from_rgb(0x4a, 0xc2, 0x6b), format!("AI Assistant ready ({}){suffix} — open the AI Assistant tab in Edit mode.", ready.join(", ")))
-    } else if checking {
-        (Color32::from_rgb(0xe0, 0xb0, 0x40), "Checking for Claude, ChatGPT, and Antigravity…".to_string())
-    } else {
-        let suffix = if gfx_ready { " · Motion graphics ready." } else { "." };
-        (app.tokens.text_dim, format!("Connect Claude Code, Codex, or Antigravity in the AI Assistant tab to edit with AI{suffix}"))
-    };
     let t = app.tokens;
     let w = (rect.width() - pad * 2.0).clamp(240.0, 820.0);
-    let r = Rect::from_min_size(rect.min + vec2(pad, y), vec2(w, 36.0));
-    ui.painter().rect_filled(r, 6.0, t.tl_header_bg);
-    ui.painter().rect_stroke(r, 6.0, Stroke::new(1.0, t.field_border), StrokeKind::Inside);
-    ui.painter().circle_filled(pos2(r.min.x + 16.0, r.center().y), 4.5, dot);
-    let p = ui.painter().with_clip_rect(r.shrink(2.0));
-    p.text(pos2(r.min.x + 30.0, r.center().y), Align2::LEFT_CENTER, msg, Tokens::ui(12.5), t.text);
-    let mut next_y = y + 36.0 + 12.0;
+    // "still asking" counts as fine, so that the cards don't flash by at every start
+    let chosen =
+        Provider::from_id(&app.session.prefs.assistant).filter(|&p| !app.assistant.choosing && matches!(app.assistant.chat.status(p), None | Some(Status::Ready)));
+    let mut next_y = match chosen {
+        Some(p) => connected(app, ui, Rect::from_min_size(rect.min + vec2(pad, y), vec2(w, 42.0)), p) - rect.min.y + 12.0,
+        None => connect(app, ui, rect, pad, y),
+    };
 
     // One-click in-app prompt when Node.js 22+ or HyperFrames is missing.
     if installing || matches!(gfx, Some(GraphicsStatus::NeedsNode | GraphicsStatus::NeedsHyperFrames)) {
         let h = if gfx_err.is_some() { 60.0 } else { 42.0 };
         let gr = Rect::from_min_size(rect.min + vec2(pad, next_y), vec2(w, h));
-        let accent = Color32::from_rgb(0xe8, 0x25, 0x2f);
         let warn = Color32::from_rgb(0xe0, 0xb0, 0x40);
         ui.painter().rect_filled(gr, 6.0, t.tl_header_bg);
         ui.painter().rect_stroke(gr, 6.0, Stroke::new(1.0, warn), StrokeKind::Inside);
@@ -161,34 +170,14 @@ fn ai_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, pad: f32, y: 
             gp.text(pos2(gr.min.x + 30.0, gr.min.y + 44.0), Align2::LEFT_CENTER, err, Tokens::ui(11.0), t.danger);
         }
         if !installing {
-            let mut bx = gr.max.x - 10.0;
-            let chk_label = tl!("Check again");
-            let chk_g = ui.painter().layout_no_wrap(chk_label.to_string(), Tokens::ui(12.0), t.text);
-            let chk_w = chk_g.size().x + 20.0;
-            let chk_r = Rect::from_min_size(pos2(bx - chk_w, gr.min.y + 7.0), vec2(chk_w, 28.0));
-            let chk_resp = ui.interact(chk_r, egui::Id::unique("imp-gfx-check"), Sense::click());
-            app.auto.add("import.graphics.check", chk_r, chk_label);
-            ui.painter().rect_filled(chk_r, 5.0, if chk_resp.hovered() { t.hover } else { t.field_bg });
-            ui.painter().galley(pos2(chk_r.min.x + 10.0, chk_r.center().y - chk_g.size().y / 2.0), chk_g, t.text);
-            if chk_resp.clicked() {
+            let (check, clicked) = button(app, ui, gr.max.x - 10.0, gr.min.y + 7.0, "import.graphics.check", tl!("Check again"), false);
+            if clicked.clicked() {
                 app.assistant.chat.check();
             }
-            bx = chk_r.min.x - 8.0;
-
-            let (btn_id, btn_label) = if gfx == Some(GraphicsStatus::NeedsNode) {
-                ("import.graphics.downloadNode", tl!("Download Node.js"))
-            } else {
-                ("import.graphics.install", tl!("Install Motion Graphics"))
-            };
-            let btn_g = ui.painter().layout_no_wrap(btn_label.to_string(), Tokens::semibold(12.0), Color32::WHITE);
-            let btn_w = btn_g.size().x + 22.0;
-            let btn_r = Rect::from_min_size(pos2(bx - btn_w, gr.min.y + 7.0), vec2(btn_w, 28.0));
-            let btn_resp = ui.interact(btn_r, egui::Id::unique(("imp-gfx", btn_id)), Sense::click());
-            app.auto.add(btn_id, btn_r, btn_label);
-            ui.painter().rect_filled(btn_r, 5.0, if btn_resp.hovered() { Color32::from_rgb(0xff, 0x3b, 0x45) } else { accent });
-            ui.painter().galley(pos2(btn_r.min.x + 11.0, btn_r.center().y - btn_g.size().y / 2.0), btn_g, Color32::WHITE);
-            if btn_resp.clicked() {
-                if gfx == Some(GraphicsStatus::NeedsNode) {
+            let node = gfx == Some(GraphicsStatus::NeedsNode);
+            let (id, label) = if node { ("import.graphics.downloadNode", tl!("Download Node.js")) } else { ("import.graphics.install", tl!("Install Motion Graphics")) };
+            if button(app, ui, check.min.x - 8.0, gr.min.y + 7.0, id, label, true).1.clicked() {
+                if node {
                     let ctx = ui.ctx().clone();
                     crate::links::open(app, &ctx, NODE_DOWNLOAD_URL);
                 } else {
@@ -201,6 +190,101 @@ fn ai_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, pad: f32, y: 
         next_y += 14.0;
     }
     next_y
+}
+
+/// One line for the AI in use, with the way to it. Returns where it ends.
+#[cfg(not(target_arch = "wasm32"))]
+fn connected(app: &mut FilmcraftApp, ui: &egui::Ui, r: Rect, p: filmcraft_assistant::Provider) -> f32 {
+    let t = app.tokens;
+    let ready = app.assistant.chat.status(p).is_some();
+    let (dot, msg) = if ready {
+        (Color32::from_rgb(0x4a, 0xc2, 0x6b), tlf!("AI Assistant ready ({name})", name = p.label()))
+    } else {
+        (Color32::from_rgb(0xe0, 0xb0, 0x40), tlf!("Checking {name}…", name = p.label()))
+    };
+    ui.painter().rect_filled(r, 6.0, t.tl_header_bg);
+    ui.painter().rect_stroke(r, 6.0, Stroke::new(1.0, t.field_border), StrokeKind::Inside);
+    ui.painter().circle_filled(pos2(r.min.x + 16.0, r.center().y), 4.5, dot);
+    ui.painter().with_clip_rect(r.shrink(2.0)).text(pos2(r.min.x + 30.0, r.center().y), Align2::LEFT_CENTER, msg, Tokens::ui(12.5), t.text);
+    let (change, clicked) = button(app, ui, r.max.x - 10.0, r.min.y + 7.0, "import.ai.change", tl!("Change AI"), false);
+    if clicked.clicked() {
+        super::assistant::change_ai(app);
+    }
+    if button(app, ui, change.min.x - 8.0, r.min.y + 7.0, "import.ai.open", tl!("Open AI Assistant"), true).1.clicked() {
+        app.ui.mode = crate::state::Mode::Edit;
+        app.show_panel(crate::dock::PanelKind::Assistant);
+    }
+    r.max.y
+}
+
+/// A card for each AI app with the one thing to do next: use it, sign in, or get it. Returns where
+/// the next section starts, from the top of `rect`.
+#[cfg(not(target_arch = "wasm32"))]
+fn connect(app: &mut FilmcraftApp, ui: &egui::Ui, rect: Rect, pad: f32, y: f32) -> f32 {
+    use filmcraft_assistant::{Provider, Status};
+    let t = app.tokens;
+    let left = rect.min.x + pad;
+    let avail = (rect.width() - pad * 2.0).clamp(240.0, 1128.0);
+    let top = rect.min.y + y;
+    ui.painter().text(pos2(left, top + 8.0), Align2::LEFT_CENTER, tl!("Connect your AI"), Tokens::semibold(15.0), t.text);
+    let (gap, h) = (16.0, 108.0);
+    let columns = if avail < 700.0 { 2 } else { Provider::ALL.len() };
+    let w = (avail - gap * (columns - 1) as f32) / columns as f32;
+    let mut bottom = top;
+    for (i, p) in Provider::ALL.into_iter().enumerate() {
+        let r = Rect::from_min_size(pos2(left + (i % columns) as f32 * (w + gap), top + 26.0 + (i / columns) as f32 * (h + gap)), vec2(w, h));
+        bottom = r.max.y;
+        let status = app.assistant.chat.status(p);
+        ui.painter().rect_filled(r, 8.0, t.tl_header_bg);
+        ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, t.field_border), StrokeKind::Inside);
+        let line = match status {
+            None => tl!("Checking…").to_string(),
+            Some(Status::Ready) if p == Provider::OpenCode => tl!("Ready. You choose the model.").to_string(),
+            Some(Status::Ready) => tlf!("Signed in through {app}.", app = p.app()),
+            Some(Status::SignedOut) => tlf!("{app} is installed. Sign in once with your {plan} account.", app = p.app(), plan = p.label()),
+            Some(Status::New) => tlf!("This version of {app} is newer than Bang On Pro can work with safely.", app = p.app()),
+            Some(Status::Old) => tlf!("This version of {app} is too old. Please update it.", app = p.app()),
+            Some(Status::Missing) => tlf!("Needs the free {app} app from {company}.", app = p.app(), company = p.company()),
+        };
+        let clip = ui.painter().with_clip_rect(r.shrink(2.0));
+        clip.text(r.min + vec2(14.0, 18.0), Align2::LEFT_CENTER, p.label(), Tokens::semibold(14.0), t.text);
+        let g = clip.layout(line, Tokens::ui(11.5), t.text_dim, w - 28.0);
+        clip.galley(r.min + vec2(14.0, 31.0), g, t.text_dim);
+        let (right, by) = (r.max.x - 10.0, r.max.y - 36.0);
+        match status {
+            None => {}
+            Some(Status::Ready) => {
+                if button(app, ui, right, by, &format!("import.ai.use.{}", p.id()), &tlf!("Use {name}", name = p.label()), true).1.clicked() {
+                    super::assistant::use_ai(app, p);
+                }
+            }
+            Some(Status::SignedOut) => {
+                let tip = tlf!("Your browser opens. If it doesn't, type this in a terminal: {command}", command = p.sign_in_command());
+                let resp = button(app, ui, right, by, &format!("import.ai.signIn.{}", p.id()), tl!("Sign in…"), true).1;
+                if resp.on_hover_text(tip).clicked() {
+                    super::assistant::sign_in(app, p);
+                }
+            }
+            Some(Status::Missing | Status::Old | Status::New) => {
+                if button(app, ui, right, by, &format!("import.ai.install.{}", p.id()), &tlf!("How to get {app}", app = p.app()), false).1.clicked() {
+                    let ctx = ui.ctx().clone();
+                    crate::links::open(app, &ctx, p.install_url());
+                }
+            }
+        }
+    }
+    // Picking an AI here skips the longer note in the AI Assistant tab, so say it in short.
+    let (check, clicked) = button(app, ui, left + avail, bottom + 8.0, "import.ai.check", tl!("Check again"), false);
+    if clicked.clicked() {
+        app.assistant.chat.check();
+    }
+    let note = tl!(
+        "Runs on your own AI plan. Your requests, clip names, the words spoken and still pictures go to the AI you pick, unless it runs on this computer. Your video files stay here."
+    );
+    let g = ui.painter().layout(note.to_string(), Tokens::ui(11.5), t.text_dim, check.min.x - 16.0 - left);
+    let end = (bottom + 12.0 + g.size().y).max(check.max.y);
+    ui.painter().galley(pos2(left, bottom + 12.0), g, t.text_dim);
+    end - rect.min.y + 14.0
 }
 
 #[cfg(target_arch = "wasm32")]

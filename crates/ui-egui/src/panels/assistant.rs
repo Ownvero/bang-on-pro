@@ -37,8 +37,8 @@ const FEW: usize = 8;
 pub struct Assistant {
     pub chat: Chat,
     pub input: String,
-    /// The connect view is open to change AI apps.
-    choosing: bool,
+    /// The connect view is open to change AI apps, here and on Home.
+    pub(crate) choosing: bool,
     /// Signing in: ask the app again at this time, until that one.
     signing_in: Option<(f64, f64)>,
     /// Lists of removed parts shown in full.
@@ -76,6 +76,33 @@ pub fn tick(app: &mut FilmcraftApp, ctx: &egui::Context, now: f64) {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
     }
+}
+
+/// Makes `p` the AI that does the work.
+pub(crate) fn use_ai(app: &mut FilmcraftApp, p: Provider) {
+    app.assistant.choosing = false;
+    let mut prefs = app.session.prefs.clone();
+    prefs.assistant = p.id().into();
+    if let Err(e) = app.session.set_prefs(prefs) {
+        app.ui.status = e.to_string();
+    }
+}
+
+/// Starts `p`'s own sign-in in the browser, and asks it every few seconds whether that is done.
+pub(crate) fn sign_in(app: &mut FilmcraftApp, p: Provider) {
+    match p.sign_in() {
+        Ok(()) => {
+            let now = app.now();
+            app.assistant.signing_in = Some((now + 4.0, now + 300.0));
+        }
+        Err(e) => app.ui.status = e.to_string(),
+    }
+}
+
+/// Opens the list of AI apps to pick another one.
+pub(crate) fn change_ai(app: &mut FilmcraftApp) {
+    app.assistant.choosing = true;
+    app.assistant.chat.check();
 }
 
 enum Action {
@@ -134,14 +161,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     }
     for action in actions {
         match action {
-            Action::Use(p) => {
-                app.assistant.choosing = false;
-                let mut prefs = app.session.prefs.clone();
-                prefs.assistant = p.id().into();
-                if let Err(e) = app.session.set_prefs(prefs) {
-                    app.ui.status = e.to_string();
-                }
-            }
+            Action::Use(p) => use_ai(app, p),
             Action::Model(p, model) => {
                 let mut prefs = app.session.prefs.clone();
                 match model {
@@ -152,22 +172,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     app.ui.status = e.to_string();
                 }
             }
-            Action::SignIn(p) => match p.sign_in() {
-                Ok(()) => {
-                    let now = app.now();
-                    app.assistant.signing_in = Some((now + 4.0, now + 300.0));
-                }
-                Err(e) => app.ui.status = e.to_string(),
-            },
+            Action::SignIn(p) => sign_in(app, p),
             Action::Open(url) => {
                 let ctx = ui.ctx().clone();
                 crate::links::open(app, &ctx, url);
             }
             Action::Check => app.assistant.chat.check(),
-            Action::Change => {
-                app.assistant.choosing = true;
-                app.assistant.chat.check();
-            }
+            Action::Change => change_ai(app),
             Action::Clear => {
                 app.assistant.chat.clear();
                 app.assistant.open.clear();

@@ -968,6 +968,47 @@ fn assistant_panel_lists_cuts_and_takes_a_request_back() {
     assert!(d.has("assistant.check") && !d.has("assistant.input"));
 }
 
+/// Home connects an AI without a visit to the AI Assistant tab, then leads there. No AI app runs.
+#[test]
+fn home_connects_an_ai_and_opens_the_assistant() {
+    use filmcraft_assistant::{Provider, Status};
+    let mut d = Driver::demo();
+    let mut prefs = d.app().session.prefs.clone();
+    prefs.assistant = String::new();
+    d.app().session.set_prefs(prefs).unwrap();
+    d.app().assistant.chat.pretend([Status::Ready, Status::SignedOut, Status::Missing, Status::Old]);
+    d.app().ui.mode = filmcraft_ui_egui::state::Mode::Import;
+    d.frames(3);
+    d.snapshot("home-connect-ai", None);
+    for id in ["import.ai.use.claude", "import.ai.signIn.chatgpt", "import.ai.install.antigravity", "import.ai.install.opencode", "import.ai.check"] {
+        assert!(d.has(id), "{id}");
+    }
+    assert!(!d.has("import.ai.open"), "no AI is chosen yet");
+    d.click("import.ai.use.claude");
+    d.frames(2);
+    d.snapshot("home-ai-ready", None);
+    assert_eq!(d.app().session.prefs.assistant, Provider::Claude.id());
+    assert!(!d.has("import.ai.signIn.chatgpt"), "the cards make way for one line");
+    d.click("import.ai.open");
+    d.frames(3);
+    assert_eq!(d.app().ui.mode, filmcraft_ui_egui::state::Mode::Edit);
+    assert!(d.has("assistant.input"), "the assistant is in front, ready for a request");
+}
+
+/// An AI that was signed out since shows the cards again instead of claiming to be ready.
+#[test]
+fn home_asks_to_sign_in_again() {
+    use filmcraft_assistant::{Provider, Status};
+    let mut d = Driver::demo();
+    let mut prefs = d.app().session.prefs.clone();
+    prefs.assistant = Provider::Claude.id().into();
+    d.app().session.set_prefs(prefs).unwrap();
+    d.app().assistant.chat.pretend([Status::SignedOut, Status::Missing, Status::Missing, Status::Missing]);
+    d.app().ui.mode = filmcraft_ui_egui::state::Mode::Import;
+    d.frames(3);
+    assert!(d.has("import.ai.signIn.claude") && !d.has("import.ai.open"));
+}
+
 /// A motion graphic's card shows it, goes between its versions and offers to try a failed one again.
 #[test]
 fn assistant_panel_takes_a_video_to_edit_like() {

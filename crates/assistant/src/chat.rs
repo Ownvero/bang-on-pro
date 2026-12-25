@@ -416,6 +416,13 @@ impl Chat {
     pub fn status(&self, p: Provider) -> Option<Status> {
         Provider::ALL.iter().position(|x| *x == p).and_then(|i| self.statuses[i].as_ref()).map(|s| s.0)
     }
+    /// For tests: these answers, in the order of [`Provider::ALL`], instead of asking the apps on
+    /// this computer.
+    #[doc(hidden)]
+    pub fn pretend(&mut self, statuses: [Status; Provider::ALL.len()]) {
+        self.asked = true;
+        self.statuses = statuses.map(|s| Some((s, Vec::new())));
+    }
     /// The models of `p` to choose from; none while it was not asked yet.
     pub fn models(&self, p: Provider) -> &[Model] {
         Provider::ALL.iter().position(|x| *x == p).and_then(|i| self.statuses[i].as_ref()).map_or(&[], |s| &s.1)
