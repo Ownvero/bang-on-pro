@@ -1,0 +1,114 @@
+name: Bang On Pro Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    name: macOS (Apple Silicon + Intel Universal)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Build and package macOS Universal DMG
+        run: |
+          bash packaging/macos/package.sh --arch universal
+          mkdir -p upload
+          cp dist/release/bang-on-pro-*-macos-universal.dmg upload/Bang-On-Pro-macOS-Universal.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: upload/Bang-On-Pro-macOS-Universal.dmg
+
+  windows:
+    name: Windows (x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Build Windows release binary
+        shell: pwsh
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          cargo build --release --locked -p filmcraft --features filmcraft/neural-voices --target x86_64-pc-windows-msvc
+          $stage = "upload\Bang-On-Pro-Windows-x64"
+          New-Item -ItemType Directory -Force -Path "$stage\music" | Out-Null
+          Copy-Item "target\x86_64-pc-windows-msvc\release\filmcraft.exe" "$stage\Bang On Pro.exe"
+          Copy-Item "assets\music\*.mp3", "assets\music\*.attribution", "assets\music\LICENSE.txt" "$stage\music\"
+          Copy-Item "README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE" "$stage\"
+          Compress-Archive -Path "$stage\*" -DestinationPath "upload\Bang-On-Pro-Windows-x64.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: upload/Bang-On-Pro-Windows-x64.zip
+
+  linux:
+    name: Linux (x64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux audio and window dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev libasound2-dev libgl1-mesa-dev
+      - name: Build Linux release binary
+        run: |
+          cargo build --release --locked -p filmcraft --features filmcraft/neural-voices
+          STAGE="upload/Bang-On-Pro-Linux-x64"
+          mkdir -p "$STAGE/music"
+          cp target/release/filmcraft "$STAGE/bang-on-pro"
+          chmod 755 "$STAGE/bang-on-pro"
+          cp assets/music/*.mp3 assets/music/*.attribution assets/music/LICENSE.txt "$STAGE/music/"
+          cp README.md LICENSE-MIT LICENSE-APACHE NOTICE "$STAGE/"
+          tar -czf upload/Bang-On-Pro-Linux-x64.tar.gz -C upload Bang-On-Pro-Linux-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64
+          path: upload/Bang-On-Pro-Linux-x64.tar.gz
+
+  publish:
+    name: Publish GitHub Release
+    needs: [macos, windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: "Bang On Pro ${{ inputs.tag || github.ref_name }}"
+          body: |
+            ## Bang On Pro — Editing Software for AI Agents
+
+            Choose the download for your operating system below:
+            - **macOS (Apple Silicon & Intel):** `Bang-On-Pro-macOS-Universal.dmg` — open and drag **Bang On Pro.app** to Applications. *(If macOS warns about an unidentified developer, right-click the app → **Open**.)*
+            - **Windows (64-bit):** `Bang-On-Pro-Windows-x64.zip` — extract and run **Bang On Pro.exe**.
+            - **Linux (64-bit):** `Bang-On-Pro-Linux-x64.tar.gz` — extract and run `./bang-on-pro`.
+
+            ### Quick Start
+            1. Open **Bang On Pro** and connect **Claude Code**, **OpenAI Codex (ChatGPT)**, or **Google Antigravity** in the **AI Assistant** panel (uses your own AI subscription).
+            2. For AI Motion Graphics, click the one-click **Download Node.js** / **Install Motion Graphics** prompt right on the Welcome screen.
+          files: |
+            artifacts/Bang-On-Pro-macOS-Universal.dmg
+            artifacts/Bang-On-Pro-Windows-x64.zip
+            artifacts/Bang-On-Pro-Linux-x64.tar.gz

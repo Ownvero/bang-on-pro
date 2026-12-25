@@ -1,0 +1,13 @@
+[package]
+name = "filmcraft-rough-cut"
+description = "Bang On rough cut: finds the performance in a raw take (pauses, false starts, repeated takes) and plans the cut"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json = { workspace = true }

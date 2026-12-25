@@ -1,0 +1,35 @@
+[package]
+name = "filmcraft-assistant"
+description = "Runs the user's own AI app (Claude Code, Codex) as an editing assistant that has the editor's tools and nothing else"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-control-protocol = { workspace = true }
+filmcraft-engine = { workspace = true }
+filmcraft-geom = { workspace = true }
+filmcraft-media = { workspace = true }
+filmcraft-project = { workspace = true }
+filmcraft-speech = { workspace = true, features = ["download"] }
+filmcraft-time = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+# PNG frames in MCP results (MIT OR Apache-2.0).
+base64 = "0.23"
+# The per-request access token (MIT OR Apache-2.0).
+getrandom = "0.4"
+# The private folder an AI app runs in (MIT OR Apache-2.0).
+tempfile = "3"
+# Reading the frames a designed page is drawn as (MIT OR Apache-2.0).
+png = "0.18"
+serde = { workspace = true }
+# HTTPS for the picture search, set up in filmcraft-speech (MIT OR Apache-2.0).
+ureq = { version = "3", default-features = false }
+
+[dev-dependencies]
+filmcraft-platform = { workspace = true }

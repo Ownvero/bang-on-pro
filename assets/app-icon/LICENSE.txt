@@ -1,0 +1,6 @@
+The Bang On Pro icons (filmcraft-1024.png, filmcraft-macos-512.png, filmcraft.icns, filmcraft.ico, hicolor/
+and apps/filmcraft-web/web/favicon.png) are drawn from assets/brand/bang-on-pro.png by
+packaging/icons.py, under assets/brand/LICENSE.txt.
+
+The filmcraft-nightly.* icons are FilmCraft's: original artwork by the FilmCraft owner (Brandon Thomas),
+MIT OR Apache-2.0. Bang On Pro does not use them.
