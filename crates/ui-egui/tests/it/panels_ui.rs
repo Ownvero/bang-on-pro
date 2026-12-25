@@ -975,6 +975,29 @@ fn assistant_panel_lists_cuts_and_takes_a_request_back() {
     assert!(d.has("assistant.check") && !d.has("assistant.input"));
 }
 
+/// In the narrow panel of the usual window nothing below the talk covers its neighbour, and the
+/// message box stays inside the window.
+#[test]
+fn assistant_panel_controls_do_not_overlap() {
+    use filmcraft_assistant::Provider;
+    let mut d = Driver::demo();
+    let mut prefs = d.app().session.prefs.clone();
+    prefs.assistant = Provider::Claude.id().into();
+    d.app().session.set_prefs(prefs).unwrap();
+    signed_in(&mut d);
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.Assistant"}));
+    d.frames(3);
+    d.snapshot("panels-assistant-controls", Some("assistant."));
+    let ids = ["assistant.reference", "assistant.sounds", "assistant.mode", "assistant.model", "assistant.input", "assistant.send"];
+    let rects: Vec<_> = ids.iter().map(|id| d.rects(id).into_iter().find(|(i, _)| i == id).unwrap_or_else(|| panic!("{id}"))).collect();
+    for (i, (a, ra)) in rects.iter().enumerate() {
+        assert!(ra.height() > 12.0 && ra.max.y < 980.0, "{a} is cut off: {ra:?}");
+        for (b, rb) in &rects[i + 1..] {
+            assert!(!ra.shrink(0.5).intersects(rb.shrink(0.5)), "{a} {ra:?} covers {b} {rb:?}");
+        }
+    }
+}
+
 /// Home connects an AI without a visit to the AI Assistant tab, then leads there. No AI app runs.
 #[test]
 fn home_connects_an_ai_and_opens_the_assistant() {

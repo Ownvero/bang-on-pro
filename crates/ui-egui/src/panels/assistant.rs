@@ -723,7 +723,9 @@ fn chat(a: &mut Assistant, s: &filmcraft_engine::Session, ui: &mut egui::Ui, t: 
     let setup = a.chat.graphics_installing()
         || a.chat.graphics_error().is_some()
         || matches!(a.chat.graphics_status(), Some(filmcraft_assistant::GraphicsStatus::NeedsNode | filmcraft_assistant::GraphicsStatus::NeedsHyperFrames));
-    let footer = if designing > 0 { 120.0 } else { 98.0 } + if setup { 28.0 } else { 0.0 };
+    // too narrow for the menus beside the buttons: they get a row of their own
+    let menus_below = ui.available_width() < 460.0 && a.chat.doing().is_none();
+    let footer = if designing > 0 { 120.0 } else { 98.0 } + if setup { 28.0 } else { 0.0 } + if menus_below { 26.0 } else { 0.0 };
     let h = (ui.available_height() - footer).max(30.0);
     egui::ScrollArea::vertical().id_salt("assistant-talk").max_height(h).min_scrolled_height(h).auto_shrink([false, false]).stick_to_bottom(true).show(
         ui,
@@ -884,12 +886,20 @@ fn chat(a: &mut Assistant, s: &filmcraft_engine::Session, ui: &mut egui::Ui, t: 
                 actions.push(Action::Reference);
             }
             sounds(s, ui, t, auto, actions);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                model(a, s, ui, t, auto, provider, actions);
-                mode(s, ui, t, auto, actions);
-            });
+            if !menus_below {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    model(a, s, ui, t, auto, provider, actions);
+                    mode(s, ui, t, auto, actions);
+                });
+            }
         }
     });
+    if menus_below {
+        ui.horizontal(|ui| {
+            mode(s, ui, t, auto, actions);
+            model(a, s, ui, t, auto, provider, actions);
+        });
+    }
     ui.horizontal(|ui| {
         let w = (ui.available_width() - 62.0).max(40.0);
         // Return sends, Shift+Return starts a new line
