@@ -1058,6 +1058,67 @@ fn assistant_panel_offers_pictures_and_adds_none_by_itself() {
     assert!(matches!(&d.app().assistant.chat.entries[n], Entry::Pictures(o) if o.choice == Choice::None));
 }
 
+/// What the assistant suggests waits for the user, and what it remembers can be read, corrected and
+/// forgotten. No AI app runs.
+#[test]
+fn assistant_panel_asks_before_it_adds_or_remembers() {
+    use filmcraft_assistant::{Entry, Mode, Provider};
+    use filmcraft_engine::memory::{self, Scope};
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = Driver::demo();
+    let mut prefs = d.app().session.prefs.clone();
+    prefs.assistant = Provider::Claude.id().into();
+    d.app().session.set_prefs(prefs).unwrap();
+    d.app().session.prefs_path = Some(dir.path().join("preferences.json"));
+    d.exec("file.saveAs", json!({"path": dir.path().join("Film.fcproj").to_string_lossy()}));
+    let at = d.exec("sounds.moments", json!({}))["moments"][0]["at"].clone();
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.Assistant"}));
+    let entry = |v: serde_json::Value| -> Entry { serde_json::from_value(v).unwrap() };
+    let pick = |name: &str| json!({"wish": {"name": name, "at": at, "level": "normal", "why": "the scene changes"}, "on": true});
+    d.app().assistant.chat.entries.extend([
+        entry(json!({"you": "Is the middle too slow?"})),
+        entry(json!({"assistant": "A little: there are two long pauses."})),
+        entry(json!("talked")),
+        entry(json!({"proposal": {"changes": ["Length: 0:20.0 → 0:18.5"], "decided": "open"}})),
+        entry(json!({"remember": {"text": "Captions are yellow", "scope": "creator", "kind": "preference", "decided": "open"}})),
+        entry(json!({"sounds": {"picks": [pick("Whoosh"), pick("Hit")], "decided": "open"}})),
+    ]);
+    d.frames(3);
+    d.snapshot("panels-assistant-asks", Some("assistant."));
+    assert!(!d.has("assistant.proposal.3.apply"), "a proposal from before the project was opened can't be applied");
+    d.click("assistant.sound.5.1");
+    d.frames(2);
+    let steps = d.app().session.history.undo.len();
+    d.click("assistant.sound.5.add");
+    d.frames(3);
+    assert_eq!(d.app().session.history.undo.len(), steps + 1);
+    assert!(d.has("assistant.undo.6"));
+    d.app().assistant.chat.entries.truncate(5);
+    d.frames(3);
+    d.click("assistant.remember.4.yes");
+    d.frames(2);
+    d.click("assistant.memory");
+    d.frames(3);
+    d.snapshot("panels-assistant-memory", Some("assistant."));
+    let id = memory::notes(&d.app().session, Scope::Creator)[0].id.clone();
+    assert!(memory::notes(&d.app().session, Scope::Project)[0].text.contains("Hit"), "what was not wanted");
+    d.click(&format!("assistant.memory.edit.{id}"));
+    d.frames(2);
+    assert!(d.has(&format!("assistant.memory.save.{id}")));
+    d.click(&format!("assistant.memory.save.{id}"));
+    d.frames(2);
+    d.click(&format!("assistant.memory.forget.{id}"));
+    d.frames(2);
+    assert!(memory::notes(&d.app().session, Scope::Creator).is_empty());
+    d.click("assistant.memory.close");
+    d.frames(3);
+    d.click("assistant.mode");
+    d.frames(3);
+    d.click("assistant.mode.preview");
+    d.frames(2);
+    assert_eq!(Mode::from_id(&d.app().session.prefs.assistant_mode), Mode::Preview);
+}
+
 #[test]
 fn assistant_panel_shows_graphics_and_their_versions() {
     use filmcraft_assistant::{Entry, Provider};

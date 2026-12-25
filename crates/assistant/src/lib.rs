@@ -14,20 +14,23 @@
 
 mod chat;
 mod design;
+mod opencode;
 mod provider;
 mod run;
 mod server;
 mod stock;
 mod studio;
+mod talk;
 mod tools;
 
-pub use chat::{Changed, Chat, Choice, Entry, Graphic, Making, Offer};
+pub use chat::{Changed, Chat, Choice, Decided, Entry, Graphic, Making, Offer, Pick, Proposal, SoundOffer, Suggested};
 pub use design::Design;
 pub use provider::{Ai, Model, Provider, Status};
 pub use run::{Event, Run};
 pub use server::{Server, ToolRequest, tool_list, tool_reply};
 pub use stock::{Picture, Preview};
 pub use studio::{GraphicsStatus, NODE_DOWNLOAD_URL, graphics_status, install_hyperframes};
+pub use talk::Mode;
 pub use tools::serve_tools;
 
 /// The argument this program is started with to serve the editor's tools on stdio.

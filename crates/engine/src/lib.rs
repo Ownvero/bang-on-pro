@@ -21,8 +21,10 @@ pub mod demo;
 pub mod doc_path;
 pub mod essential_sound;
 pub mod export_tools;
+pub mod grade;
 pub mod graphic_templates;
 pub mod graphics;
+pub mod handoff;
 pub mod interchange;
 pub mod keyboard;
 mod keyframe_move;
@@ -34,6 +36,7 @@ pub mod media_pool;
 #[cfg(not(target_arch = "wasm32"))]
 mod media_queue;
 pub mod media_watch;
+pub mod memory;
 pub mod mixer;
 pub mod motion_graphics;
 pub mod moves;
@@ -49,6 +52,7 @@ pub mod prfpset;
 pub mod project_manager;
 pub mod project_panel;
 pub mod project_tools;
+pub mod proposal;
 pub mod proxies;
 pub mod reference;
 pub mod relink;
@@ -64,6 +68,7 @@ pub mod settings;
 pub mod shortcut_presets;
 pub mod shortcuts;
 pub mod slip;
+pub mod sound_moments;
 pub mod sounds;
 pub mod source_monitor;
 pub mod still_migration;
@@ -538,6 +543,10 @@ pub struct Session {
     pub document_epoch: u64,
     /// The AI conversation and the project it belongs to ([`Session::chat`]).
     chat: Option<(Arc<()>, Arc<serde_json::Value>)>,
+    /// What the assistant keeps in mind about this project ([`memory`]).
+    project_notes: Option<(Arc<()>, Vec<memory::Note>)>,
+    /// What it keeps in mind about everything the user makes, as last read.
+    pub(crate) creator_notes: Vec<memory::Note>,
     pub saved_revision: u64,
     pub path: Option<String>,
     pub state: EditorState,
@@ -666,6 +675,8 @@ impl Session {
             revision: 1,
             document_epoch: 0,
             chat: None,
+            project_notes: None,
+            creator_notes: Vec::new(),
             saved_revision: 1,
             path: None,
             state: EditorState {
@@ -755,6 +766,9 @@ impl Session {
         self.presets.set_dir(&cfg.data_dir);
         self.export_presets.set_dir(&cfg.data_dir);
         self.prefs_path = Some(prefs_path);
+        if let Err(e) = memory::refresh(self) {
+            log::warn!("{e}");
+        }
         self.apply_media_cache();
         self.persistence = Some(autosave::Persistence::start(&cfg, self.prefs.auto_save.clone())?);
         self.sync_persistence();
@@ -998,6 +1012,7 @@ impl Session {
             sequences: self.state.timeline_views.iter().filter(|(id, _)| is_seq(id)).map(|(id, v)| (*id, *v)).collect(),
             playheads: self.state.playheads.iter().filter(|(id, _)| is_seq(id)).map(|(id, t)| (*id, *t)).collect(),
             chat: self.chat(),
+            notes: serde_json::to_value(self.project_notes()).ok().filter(|_| !self.project_notes().is_empty()).map(Arc::new),
         }
     }
 
@@ -1005,10 +1020,29 @@ impl Session {
     pub fn chat(&self) -> Option<Arc<serde_json::Value>> {
         self.chat.as_ref().filter(|c| Arc::ptr_eq(&c.0, &self.project_instance)).map(|c| c.1.clone())
     }
-    /// Keep `chat` with the project: it is written when the project is next saved. Not an edit, so
-    /// the project does not become unsaved by it.
+    /// Keep `chat` with the project: it is written when the project is next saved.
     pub fn set_chat(&mut self, chat: Option<Arc<serde_json::Value>>) {
         self.chat = chat.map(|c| (self.project_instance.clone(), c));
+    }
+    /// What the assistant keeps in mind about this project.
+    pub fn project_notes(&self) -> &[memory::Note] {
+        self.project_notes.as_ref().filter(|c| Arc::ptr_eq(&c.0, &self.project_instance)).map_or(&[], |c| &c.1)
+    }
+    pub(crate) fn set_project_notes(&mut self, notes: Vec<memory::Note>) {
+        self.project_notes = Some((self.project_instance.clone(), notes));
+        self.touch();
+    }
+    /// Takes over the notes stored in a project file. What is not one is left out.
+    pub(crate) fn restore_project_notes(&mut self, stored: Option<&serde_json::Value>) {
+        let all = stored.and_then(serde_json::Value::as_array).into_iter().flatten();
+        let notes = all.filter_map(|n| serde_json::from_value(n.clone()).ok()).take(memory::MOST).collect();
+        self.project_notes = Some((self.project_instance.clone(), notes));
+    }
+    /// Something stored beside the edit (the conversation, notes) changed: not an undo step, but
+    /// closing the project must ask whether to save it, or it would be lost without a word.
+    pub fn touch(&mut self) {
+        self.revision += 1;
+        self.sync_persistence();
     }
 
     /// Open what was open when the project was saved. Nothing in `view` is trusted: ids that are

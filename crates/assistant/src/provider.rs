@@ -4,11 +4,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::opencode;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Provider {
     Claude,
     ChatGpt,
     Antigravity,
+    OpenCode,
 }
 
 /// Who does the work: an AI app, and the model it is told to use (`None`: the app's own choice).
@@ -24,12 +27,14 @@ impl From<Provider> for Ai {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Model {
     /// What the app calls it.
     pub id: String,
     pub name: String,
     pub about: String,
+    /// It runs on this computer, so nothing the assistant looks at leaves it.
+    pub local: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,18 +43,21 @@ pub enum Status {
     Missing,
     /// Too old to be kept to the editor's tools.
     Old,
+    /// Newer than this editor knows how to keep to its tools.
+    New,
     SignedOut,
     Ready,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 3] = [Provider::Claude, Provider::ChatGpt, Provider::Antigravity];
+    pub const ALL: [Provider; 4] = [Provider::Claude, Provider::ChatGpt, Provider::Antigravity, Provider::OpenCode];
 
     pub fn id(self) -> &'static str {
         match self {
             Provider::Claude => "claude",
             Provider::ChatGpt => "chatgpt",
             Provider::Antigravity => "antigravity",
+            Provider::OpenCode => "opencode",
         }
     }
     pub fn from_id(id: &str) -> Option<Self> {
@@ -60,6 +68,7 @@ impl Provider {
             Provider::Claude => "Claude",
             Provider::ChatGpt => "ChatGPT",
             Provider::Antigravity => "Antigravity",
+            Provider::OpenCode => "OpenCode",
         }
     }
     /// The vendor's app this uses, and who gets what the assistant looks at.
@@ -68,6 +77,7 @@ impl Provider {
             Provider::Claude => "Claude Code",
             Provider::ChatGpt => "Codex",
             Provider::Antigravity => "Antigravity CLI",
+            Provider::OpenCode => "OpenCode",
         }
     }
     pub fn company(self) -> &'static str {
@@ -75,6 +85,7 @@ impl Provider {
             Provider::Claude => "Anthropic",
             Provider::ChatGpt => "OpenAI",
             Provider::Antigravity => "Google",
+            Provider::OpenCode => "the OpenCode project",
         }
     }
     pub fn install_url(self) -> &'static str {
@@ -82,6 +93,7 @@ impl Provider {
             Provider::Claude => "https://code.claude.com/docs/en/setup",
             Provider::ChatGpt => "https://developers.openai.com/codex/cli",
             Provider::Antigravity => "https://antigravity.google/docs/install?tab=cli",
+            Provider::OpenCode => "https://opencode.ai/docs/",
         }
     }
     /// What the user can type in a terminal to sign in.
@@ -90,6 +102,7 @@ impl Provider {
             Provider::Claude => "claude auth login",
             Provider::ChatGpt => "codex login",
             Provider::Antigravity => "agy login",
+            Provider::OpenCode => "opencode auth login",
         }
     }
     fn program(self) -> &'static str {
@@ -97,6 +110,7 @@ impl Provider {
             Provider::Claude => "claude",
             Provider::ChatGpt => "codex",
             Provider::Antigravity => "agy",
+            Provider::OpenCode => "opencode",
         }
     }
 
@@ -111,10 +125,15 @@ impl Provider {
         if self == Provider::Claude && output(command(&exe).arg("--version"), Duration::from_secs(20)).is_none_or(|(_, v)| version(&v) < Some([2, 1, 314])) {
             return Status::Old;
         }
+        // which model it may use, and whether that needs a sign-in, is chosen in the model menu
+        if self == Provider::OpenCode {
+            return opencode::version(&exe);
+        }
         let args: &[&str] = match self {
             Provider::Claude => &["auth", "status"],
             Provider::ChatGpt => &["login", "status"],
             Provider::Antigravity => &["login", "--status"],
+            Provider::OpenCode => &["--version"],
         };
         match output(command(&exe).args(args), Duration::from_secs(20)) {
             Some((true, text)) if self == Provider::Claude => {
@@ -136,7 +155,7 @@ impl Provider {
                 ("sonnet", "Sonnet", "A good balance for everyday edits."),
                 ("haiku", "Haiku", "Fast, but misses more. For small jobs."),
             ]
-            .map(|(id, name, about)| Model { id: id.into(), name: name.into(), about: about.into() })
+            .map(|(id, name, about)| Model { id: id.into(), name: name.into(), about: about.into(), local: false })
             .into(),
             Provider::ChatGpt => {
                 let Some(exe) = self.find() else { return Vec::new() };
@@ -148,6 +167,7 @@ impl Provider {
                 let (ok, text) = output(command(&exe).arg("models"), Duration::from_secs(20)).unwrap_or_default();
                 if ok { agy_models(&text) } else { Vec::new() }
             }
+            Provider::OpenCode => self.find().map(|exe| opencode::models(&exe)).unwrap_or_default(),
         }
     }
 
@@ -174,7 +194,7 @@ fn codex_models(catalogue: &str) -> Vec<Model> {
     };
     let model = |m: &serde_json::Value| {
         let (id, name) = (text(m, "slug"), text(m, "display_name"));
-        Model { name: if name.is_empty() { id.clone() } else { name }, id, about: text(m, "description") }
+        Model { name: if name.is_empty() { id.clone() } else { name }, id, about: text(m, "description"), local: false }
     };
     all.into_iter().filter(current).map(model).collect()
 }
@@ -213,13 +233,13 @@ fn agy_models(list: &str) -> Vec<Model> {
             } else {
                 ""
             };
-            Some(Model { id: id.into(), name: if name.is_empty() { id.into() } else { name.into() }, about: about.into() })
+            Some(Model { id: id.into(), name: if name.is_empty() { id.into() } else { name.into() }, about: about.into(), local: false })
         })
         .collect()
 }
 
 /// `2.1.332 (Claude Code)` → its three numbers.
-fn version(text: &str) -> Option<[u32; 3]> {
+pub(crate) fn version(text: &str) -> Option<[u32; 3]> {
     let mut n = text.split_whitespace().next()?.split('.').map(|n| n.parse().ok());
     Some([n.next()??, n.next()??, n.next()??])
 }
@@ -229,7 +249,10 @@ fn version(text: &str) -> Option<[u32; 3]> {
 pub(crate) fn search_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).filter(|d| d.is_absolute()).collect()).unwrap_or_default();
     if let Some(home) = std::env::home_dir() {
-        dirs.extend([".local/bin", ".npm-global/bin", ".volta/bin", ".bun/bin", ".cargo/bin", "Library/pnpm", ".local/share/pnpm"].map(|d| home.join(d)));
+        dirs.extend(
+            [".local/bin", ".opencode/bin", ".npm-global/bin", ".volta/bin", ".bun/bin", ".cargo/bin", "Library/pnpm", ".local/share/pnpm"]
+                .map(|d| home.join(d)),
+        );
         // nvm keeps one folder per version of Node; newest last in name order is close enough
         if let Ok(versions) = std::fs::read_dir(home.join(".nvm/versions/node")) {
             let mut v: Vec<PathBuf> = versions.flatten().map(|e| e.path().join("bin")).collect();

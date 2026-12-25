@@ -8,13 +8,19 @@
 //! `assistant.putBack.<n>.<part>`, `assistant.more.<n>`, `assistant.graphic.<n>`,
 //! `assistant.show.<n>`, `assistant.version.<n>.<version>`, `assistant.retry.<n>`,
 //! `assistant.stopGraphic.<n>`, `assistant.reference`, `assistant.noReference`, `assistant.model`,
-//! `assistant.model.auto`, `assistant.model.<id>`.
+//! `assistant.model.auto`, `assistant.model.<id>`, `assistant.mode`, `assistant.mode.<id>`,
+//! `assistant.goAhead.<n>`, `assistant.tryWith.<id>`, `assistant.again`, `assistant.proposal.<n>.show|apply|no`,
+//! `assistant.remember.<n>.yes|no`, `assistant.sound.<n>.<pick>`, `assistant.sound.<n>.<pick>.level|go`,
+//! `assistant.sound.<n>.add|none`, `assistant.memory`, `assistant.memory.input|add|close`,
+//! `assistant.memory.edit|save|forget.<id>`, `assistant.memory.forgetAll.<scope>`.
 
 use std::collections::HashSet;
 
 use egui::{Rect, RichText, vec2};
-use filmcraft_assistant::{Ai, Chat, Choice, Entry, Graphic, Making, Offer, Provider, Status};
+use filmcraft_assistant::{Ai, Chat, Choice, Decided, Entry, Graphic, Making, Mode, Offer, Proposal, Provider, SoundOffer, Status, Suggested};
+use filmcraft_engine::memory::{self, Kind, Scope};
 use filmcraft_engine::motion_graphics as motion;
+use filmcraft_engine::proposal::Standing;
 use filmcraft_project::ClipId;
 use serde_json::json;
 
@@ -37,6 +43,18 @@ pub struct Assistant {
     signing_in: Option<(f64, f64)>,
     /// Lists of removed parts shown in full.
     open: HashSet<usize>,
+    /// The list of what is remembered is open instead of the conversation.
+    memory: Option<MemoryView>,
+}
+
+#[derive(Default)]
+struct MemoryView {
+    /// A new note, and whether it is about this project only.
+    text: String,
+    here: bool,
+    /// The note being corrected, with its text so far.
+    editing: Option<(String, String)>,
+    problem: Option<String>,
 }
 
 /// Runs every frame, also while the panel is hidden, so that work goes on.
@@ -82,6 +100,19 @@ enum Action {
     NoSounds,
     Choose(usize, Option<usize>),
     InstallGraphics,
+    Mode(Mode),
+    GoAhead,
+    TryWith(Provider),
+    ShowProposal(usize, bool),
+    Apply(usize),
+    TurnDown(usize),
+    Remember(usize, bool),
+    PickSound(usize, usize, bool),
+    SoundLevel(usize, usize, &'static str),
+    GoTo(f64),
+    DecideSounds(usize, bool),
+    Memory(bool),
+    Run(&'static str, serde_json::Value),
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
@@ -96,6 +127,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(PAD, 8.0))).id_salt("assistant"));
     let mut actions = Vec::new();
     match ready {
+        Some(_) if a.memory.is_some() && !a.chat.working() => memory_view(a, &app.session, &mut child, &t, &mut app.auto, &mut actions),
         Some(p) => chat(a, &app.session, &mut child, &t, &mut app.auto, p, &mut actions),
         None if a.chat.working() => chat(a, &app.session, &mut child, &t, &mut app.auto, chosen.unwrap_or(Provider::Claude), &mut actions),
         None => connect(a, &mut child, &t, &mut app.auto, &mut actions),
@@ -197,6 +229,67 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             Action::StopGraphic(n) => app.assistant.chat.stop_design(n),
             Action::PutBack(n, part) => app.assistant.chat.put_back(&mut app.session, n, part),
             Action::InstallGraphics => app.assistant.chat.install_graphics(),
+            Action::Mode(m) => {
+                let mut prefs = app.session.prefs.clone();
+                prefs.assistant_mode = m.id().into();
+                if let Err(e) = app.session.set_prefs(prefs) {
+                    app.ui.status = e.to_string();
+                }
+            }
+            Action::GoAhead => {
+                if let Some(p) = chosen {
+                    let ai = ai(&app.assistant.chat, &app.session, p);
+                    app.assistant.chat.go_ahead(&mut app.session, &ai);
+                }
+            }
+            Action::TryWith(p) => {
+                let mut prefs = app.session.prefs.clone();
+                prefs.assistant = p.id().into();
+                match app.session.set_prefs(prefs) {
+                    Ok(()) => {
+                        let ai = ai(&app.assistant.chat, &app.session, p);
+                        app.assistant.chat.ask_again(&mut app.session, &ai);
+                    }
+                    Err(e) => app.ui.status = e.to_string(),
+                }
+            }
+            Action::ShowProposal(n, on) => app.assistant.chat.show(&mut app.session, n, on),
+            Action::Apply(n) => app.assistant.chat.apply(&mut app.session, n),
+            Action::TurnDown(n) => app.assistant.chat.turn_down(&mut app.session, n),
+            Action::Remember(n, yes) => {
+                if let Err(e) = app.assistant.chat.remember(&mut app.session, n, yes) {
+                    app.ui.status = e;
+                }
+            }
+            Action::PickSound(n, k, on) => app.assistant.chat.pick_sound(n, k, on),
+            Action::SoundLevel(n, k, level) => app.assistant.chat.sound_level(n, k, level),
+            Action::DecideSounds(n, yes) => app.assistant.chat.decide_sounds(&mut app.session, n, yes),
+            Action::GoTo(at) => {
+                if let Err(e) = app.session.execute("playhead.set", json!({"time": filmcraft_time::Tick::from_seconds_f64(at).0})) {
+                    app.ui.status = e.to_string();
+                }
+            }
+            Action::Memory(open) => {
+                app.assistant.memory = open.then(MemoryView::default);
+                if open
+                    && let Err(e) = memory::refresh(&mut app.session)
+                    && let Some(m) = &mut app.assistant.memory
+                {
+                    m.problem = Some(e.to_string());
+                }
+            }
+            Action::Run(command, args) => {
+                let r = app.session.execute(command, args);
+                if let Some(m) = &mut app.assistant.memory {
+                    m.problem = r.as_ref().err().map(ToString::to_string);
+                    if r.is_ok() {
+                        m.editing = None;
+                        if command == "assistant.memory.add" {
+                            m.text.clear();
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -248,7 +341,7 @@ fn model(a: &Assistant, s: &filmcraft_engine::Session, ui: &mut egui::Ui, t: &To
     let now = ai(&a.chat, s, p).model;
     let name = now.as_ref().map(|id| models.iter().find(|m| m.id == *id).map_or(id.as_str(), |m| &m.name));
     let b = crate::legacy_dropdown::Dropdown::from_id_salt("assistant-model")
-        .selected_text(RichText::new(name.unwrap_or(tl!("Automatic"))).size(11.5))
+        .selected_text(RichText::new(name.unwrap_or(if p == Provider::OpenCode { tl!("Choose a model") } else { tl!("Automatic") })).size(11.5))
         .width(110.0)
         .height(420.0)
         .show_ui(ui, |ui| {
@@ -262,9 +355,14 @@ fn model(a: &Assistant, s: &filmcraft_engine::Session, ui: &mut egui::Ui, t: &To
                     actions.push(Action::Model(p, id.map(str::to_string)));
                 }
             };
-            entry(None, tl!("Automatic"), &tlf!("{app} picks the model.", app = p.app()));
+            if p != Provider::OpenCode {
+                entry(None, tl!("Automatic"), &tlf!("{app} picks the model.", app = p.app()));
+            }
             for m in models {
                 entry(Some(&m.id), &m.name, &m.about);
+            }
+            if p == Provider::OpenCode && models.is_empty() {
+                text(ui, tl!("No model yet. Start Ollama, LM Studio or llama.cpp with a model that can use tools, or sign in with: opencode auth login. Then press Change and Check again."), 11.5, t.text_dim);
             }
         })
         .response
@@ -306,8 +404,18 @@ fn connect(a: &mut Assistant, ui: &mut egui::Ui, t: &Tokens, auto: &mut Registry
                 text(ui, p.label(), 13.5, t.text);
                 let line = match status {
                     None => tl!("Checking…").to_string(),
+                    Some(Status::Ready) if p == Provider::OpenCode => {
+                        let local = a.chat.models(p).iter().filter(|m| m.local).count();
+                        if local > 0 {
+                            tlf!("Ready, with {count} models on this computer. You choose the model.", count = local)
+                        } else {
+                            tl!("Ready. No model that can use tools was found on this computer (Ollama, LM Studio, llama.cpp); the others run on servers.").to_string()
+                        }
+                    }
+                    Some(Status::Missing) if p == Provider::OpenCode => tl!("Needs the free OpenCode app. It runs models on this computer, or hosted ones.").to_string(),
                     Some(Status::Ready) => tlf!("Signed in through {app}.", app = p.app()),
                     Some(Status::SignedOut) => tlf!("{app} is installed. Sign in once with your {plan} account.", app = p.app(), plan = p.label()),
+                    Some(Status::New) => tlf!("This version of {app} is newer than Bang On Pro can work with safely.", app = p.app()),
                     Some(Status::Old) => tlf!("This version of {app} is too old. Please update it.", app = p.app()),
                     Some(Status::Missing) => tlf!("Needs the free {app} app from {company}.", app = p.app(), company = p.company()),
                 };
@@ -330,7 +438,7 @@ fn connect(a: &mut Assistant, ui: &mut egui::Ui, t: &Tokens, auto: &mut Registry
                         ui.add_space(2.0);
                         text(ui, tlf!("Your browser opens. If it doesn't, type this in a terminal: {command}", command = p.sign_in_command()), 11.0, t.text_faint);
                     }
-                    Some(Status::Missing | Status::Old) => {
+                    Some(Status::Missing | Status::Old | Status::New) => {
                         let b = ui.button(tlf!("How to get {app}", app = p.app()));
                         auto.add(&format!("assistant.install.{}", p.id()), visible(ui, b.rect), p.app());
                         if b.clicked() {
@@ -362,6 +470,13 @@ fn connect(a: &mut Assistant, ui: &mut egui::Ui, t: &Tokens, auto: &mut Registry
             tl!(
                 "What is sent: your request, clip names, the words spoken, and still pictures of frames it looks at, also of a video you want yours to be like, go to Anthropic (Claude), OpenAI (ChatGPT) or Google (Antigravity) under your own account. If you ask for pictures, the words searched for go to Openverse. Your video files stay on this computer."
             ),
+            11.5,
+            t.text_dim,
+        );
+        ui.add_space(4.0);
+        text(
+            ui,
+            tl!("With OpenCode it goes to the model you choose: one on this computer keeps everything here, any other sends it to the company that runs it. What you ask to remember, and what was said in this project, goes along with each request."),
             11.5,
             t.text_dim,
         );
@@ -565,13 +680,21 @@ fn reference(s: &filmcraft_engine::Session, ui: &mut egui::Ui, t: &Tokens, auto:
 fn chat(a: &mut Assistant, s: &filmcraft_engine::Session, ui: &mut egui::Ui, t: &Tokens, auto: &mut Registry, provider: Provider, actions: &mut Vec<Action>) {
     let working = a.chat.working();
     ui.horizontal(|ui| {
-        ui.label(RichText::new(tlf!("Using your {name} plan", name = provider.label())).size(11.5).color(t.text_dim));
+        let using = if provider == Provider::OpenCode { tl!("Using OpenCode").to_string() } else { tlf!("Using your {name} plan", name = provider.label()) };
+        ui.label(RichText::new(using).size(11.5).color(t.text_dim));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_enabled_ui(!working, |ui| {
                 let b = ui.small_button(tl!("Change"));
                 auto.add("assistant.change", visible(ui, b.rect), "Change");
                 if b.clicked() {
                     actions.push(Action::Change);
+                }
+                let b = ui
+                    .small_button(tl!("Memory"))
+                    .on_hover_text(tl!("What the assistant keeps in mind about you and this project. See it, correct it, or have it forgotten."));
+                auto.add("assistant.memory", visible(ui, b.rect), "Memory");
+                if b.clicked() {
+                    actions.push(Action::Memory(true));
                 }
                 if !a.chat.entries.is_empty() {
                     let b = ui.small_button(tl!("New chat"));
@@ -585,7 +708,11 @@ fn chat(a: &mut Assistant, s: &filmcraft_engine::Session, ui: &mut egui::Ui, t: 
     });
     ui.add_space(6.0);
     let designing = a.chat.designing();
-    let footer = if designing > 0 { 120.0 } else { 98.0 };
+    // the line about setting up graphics comes in later, and must not push the input out of the panel
+    let setup = a.chat.graphics_installing()
+        || a.chat.graphics_error().is_some()
+        || matches!(a.chat.graphics_status(), Some(filmcraft_assistant::GraphicsStatus::NeedsNode | filmcraft_assistant::GraphicsStatus::NeedsHyperFrames));
+    let footer = if designing > 0 { 120.0 } else { 98.0 } + if setup { 28.0 } else { 0.0 };
     let h = (ui.available_height() - footer).max(30.0);
     egui::ScrollArea::vertical().id_salt("assistant-talk").max_height(h).min_scrolled_height(h).auto_shrink([false, false]).stick_to_bottom(true).show(
         ui,
@@ -597,6 +724,8 @@ fn chat(a: &mut Assistant, s: &filmcraft_engine::Session, ui: &mut egui::Ui, t: 
                     tl!("Add captions"),
                     tl!("Make an animated title for the start"),
                     tl!("Make the first 10 seconds punchier"),
+                    tl!("Match the colours of my clips"),
+                    tl!("Suggest sound effects"),
                 ] {
                     ui.add_space(4.0);
                     if ui.button(RichText::new(example).size(12.0)).clicked() {
@@ -604,8 +733,6 @@ fn chat(a: &mut Assistant, s: &filmcraft_engine::Session, ui: &mut egui::Ui, t: 
                     }
                 }
             }
-            let undone =
-                |from: usize| a.chat.entries.iter().skip(from).find_map(|e| if let Entry::Changed(c) = e { Some(c.undone) } else { None }) == Some(true);
             for (n, e) in a.chat.entries.iter().enumerate() {
                 match e {
                     Entry::You(m) => {
@@ -622,7 +749,26 @@ fn chat(a: &mut Assistant, s: &filmcraft_engine::Session, ui: &mut egui::Ui, t: 
                         let r = text(ui, m, 12.0, t.danger);
                         auto.add(&format!("assistant.say.{n}"), visible(ui, r.rect), m);
                         ui.add_space(4.0);
+                        if !working && a.chat.entries.iter().skip(n + 1).all(|e| matches!(e, Entry::Changed(_))) {
+                            try_again(a, ui, auto, provider, actions);
+                        }
                     }
+                    Entry::Talked => {
+                        ui.horizontal_wrapped(|ui| {
+                            text(ui, tl!("Nothing was changed."), 11.5, t.text_dim);
+                            if !working && n + 1 == a.chat.entries.len() {
+                                let b = ui.small_button(tl!("Make these changes"));
+                                auto.add(&format!("assistant.goAhead.{n}"), visible(ui, b.rect), "Make these changes");
+                                if b.clicked() {
+                                    actions.push(Action::GoAhead);
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
+                    Entry::Proposal(p) => proposal(ui, t, auto, n, p, a.chat.standing(s, n), working, actions),
+                    Entry::Remember(r) => suggested(ui, t, auto, n, r, actions),
+                    Entry::Sounds(o) => sound_offer(ui, t, auto, n, o, working, actions),
                     Entry::Mixed => {
                         text(ui, tl!("You edited at the same time, so undo its changes one by one with Edit > Undo."), 11.5, t.text_dim);
                     }
@@ -656,7 +802,7 @@ fn chat(a: &mut Assistant, s: &filmcraft_engine::Session, ui: &mut egui::Ui, t: 
                         let seconds: f64 = parts.iter().map(|p| p.0.seconds).sum();
                         text(ui, tlf!("Taken out: {count} parts, {seconds} s", count = parts.len(), seconds = format!("{seconds:.1}")), 11.5, t.text_dim);
                         let all = a.open.contains(&n);
-                        let gone = undone(n);
+                        let gone = !a.chat.stands(n);
                         for (i, (part, state)) in parts.iter().enumerate().take(if all { usize::MAX } else { FEW }) {
                             ui.horizontal(|ui| {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -727,7 +873,10 @@ fn chat(a: &mut Assistant, s: &filmcraft_engine::Session, ui: &mut egui::Ui, t: 
                 actions.push(Action::Reference);
             }
             sounds(s, ui, t, auto, actions);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| model(a, s, ui, t, auto, provider, actions));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                model(a, s, ui, t, auto, provider, actions);
+                mode(s, ui, t, auto, actions);
+            });
         }
     });
     ui.horizontal(|ui| {
@@ -806,4 +955,264 @@ fn graphics_setup_banner(a: &Assistant, ui: &mut egui::Ui, t: &Tokens, actions: 
     if let Some(err) = a.chat.graphics_error() {
         text(ui, err, 10.5, t.danger);
     }
+}
+
+/// Whether it edits at once, shows its edits first, or only talks.
+fn mode(s: &filmcraft_engine::Session, ui: &mut egui::Ui, t: &Tokens, auto: &mut Registry, actions: &mut Vec<Action>) {
+    let now = Mode::from_id(&s.prefs.assistant_mode);
+    let b = crate::legacy_dropdown::Dropdown::from_id_salt("assistant-mode")
+        .selected_text(RichText::new(crate::i18n::t(now.label())).size(11.5))
+        .width(92.0)
+        .show_ui(ui, |ui| {
+            ui.set_min_width(220.0);
+            for m in Mode::ALL {
+                let b = ui.selectable_label(now == m, RichText::new(crate::i18n::t(m.label())).size(12.5).color(t.text));
+                auto.add(&format!("assistant.mode.{}", m.id()), visible(ui, b.rect), m.label());
+                text(ui, crate::i18n::t(m.about()), 11.0, t.text_dim);
+                ui.add_space(4.0);
+                if b.clicked() {
+                    actions.push(Action::Mode(m));
+                }
+            }
+        })
+        .response
+        .on_hover_text(tl!("What the assistant may do with your timeline."));
+    auto.add("assistant.mode", visible(ui, b.rect), now.label());
+}
+
+/// After a problem: once more, or with another AI app. Never by itself: it sends the request, and
+/// what the assistant looks at, to somebody else.
+fn try_again(a: &Assistant, ui: &mut egui::Ui, auto: &mut Registry, provider: Provider, actions: &mut Vec<Action>) {
+    if !a.chat.entries.iter().any(|e| matches!(e, Entry::You(_))) {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        let b = ui.small_button(tl!("Try again"));
+        auto.add("assistant.again", visible(ui, b.rect), "Try again");
+        if b.clicked() {
+            actions.push(Action::TryWith(provider));
+        }
+        for p in Provider::ALL.into_iter().filter(|p| *p != provider && a.chat.status(*p) == Some(Status::Ready)) {
+            let b = ui
+                .small_button(tlf!("Try with {name}", name = p.label()))
+                .on_hover_text(tlf!("Sends your request to {company} instead.", company = p.company()));
+            auto.add(&format!("assistant.tryWith.{}", p.id()), visible(ui, b.rect), p.label());
+            if b.clicked() {
+                actions.push(Action::TryWith(p));
+            }
+        }
+    });
+    ui.add_space(4.0);
+}
+
+fn small(ui: &mut egui::Ui, auto: &mut Registry, on: bool, id: String, label: &str, name: &str) -> bool {
+    let b = ui.add_enabled(on, egui::Button::new(RichText::new(label).size(11.5)).small());
+    auto.add(&id, visible(ui, b.rect), name);
+    b.clicked()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn proposal(ui: &mut egui::Ui, t: &Tokens, auto: &mut Registry, n: usize, p: &Proposal, standing: Standing, working: bool, actions: &mut Vec<Action>) {
+    card(ui, t, |ui| {
+        text(ui, tl!("Suggested changes"), 13.0, t.text);
+        for c in &p.changes {
+            text(ui, c, 12.0, t.text_dim);
+        }
+        ui.add_space(4.0);
+        match (p.decided, standing) {
+            (Decided::Yes, _) => {
+                text(ui, tl!("Applied."), 11.5, t.text_dim);
+            }
+            (Decided::No, _) => {
+                text(ui, tl!("Not applied."), 11.5, t.text_dim);
+            }
+            (Decided::Open, Standing::Over) => {
+                text(ui, tl!("The project was changed or opened again since, so this can't be applied any more. Ask again."), 11.5, t.text_dim);
+            }
+            (Decided::Open, _) => {
+                let shown = standing == Standing::Shown;
+                text(
+                    ui,
+                    if shown { tl!("Your timeline shows the changes. They are not kept yet.") } else { tl!("Your timeline is as it was.") },
+                    11.5,
+                    t.text_dim,
+                );
+                ui.horizontal_wrapped(|ui| {
+                    let (label, name) = if shown { (tl!("Show as it was"), "Show as it was") } else { (tl!("Show the changes"), "Show the changes") };
+                    if small(ui, auto, !working, format!("assistant.proposal.{n}.show"), label, name) {
+                        actions.push(Action::ShowProposal(n, !shown));
+                    }
+                    if small(ui, auto, !working, format!("assistant.proposal.{n}.apply"), tl!("Apply"), "Apply") {
+                        actions.push(Action::Apply(n));
+                    }
+                    if small(ui, auto, !working, format!("assistant.proposal.{n}.no"), tl!("Don't apply"), "Don't apply") {
+                        actions.push(Action::TurnDown(n));
+                    }
+                });
+            }
+        }
+    });
+    ui.add_space(6.0);
+}
+
+fn suggested(ui: &mut egui::Ui, t: &Tokens, auto: &mut Registry, n: usize, r: &Suggested, actions: &mut Vec<Action>) {
+    card(ui, t, |ui| {
+        let where_to = if r.scope == Scope::Project { tl!("for this project") } else { tl!("for all your videos") };
+        let title = match r.decided {
+            Decided::Open => tlf!("Remember this {scope}?", scope = where_to),
+            Decided::Yes => tlf!("Remembered {scope}", scope = where_to),
+            Decided::No => tl!("Not remembered").to_string(),
+        };
+        text(ui, title, 13.0, t.text);
+        text(ui, &r.text, 12.0, t.text_dim);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if r.decided == Decided::Open && small(ui, auto, true, format!("assistant.remember.{n}.yes"), tl!("Remember"), "Remember") {
+                actions.push(Action::Remember(n, true));
+            }
+            let no = match r.decided {
+                Decided::Open => Some((tl!("No"), "No")),
+                Decided::Yes => Some((tl!("Forget"), "Forget")),
+                Decided::No => None,
+            };
+            if let Some((label, name)) = no
+                && small(ui, auto, true, format!("assistant.remember.{n}.no"), label, name)
+            {
+                actions.push(Action::Remember(n, false));
+            }
+        });
+    });
+    ui.add_space(6.0);
+}
+
+fn sound_offer(ui: &mut egui::Ui, t: &Tokens, auto: &mut Registry, n: usize, o: &SoundOffer, working: bool, actions: &mut Vec<Action>) {
+    const LEVELS: [(&str, &str); 3] = [("soft", "Soft"), ("normal", "Normal"), ("strong", "Strong")];
+    card(ui, t, |ui| {
+        text(ui, tl!("Suggested sound effects"), 13.0, t.text);
+        let open = o.decided == Decided::Open;
+        for (k, p) in o.picks.iter().enumerate() {
+            if !open && !p.on {
+                continue;
+            }
+            ui.add_space(3.0);
+            ui.horizontal_wrapped(|ui| {
+                let mut on = p.on;
+                let b = ui.add_enabled(open && !working, egui::Checkbox::new(&mut on, RichText::new(&p.wish.name).size(12.0)));
+                auto.add(&format!("assistant.sound.{n}.{k}"), visible(ui, b.rect), &p.wish.name);
+                if b.changed() {
+                    actions.push(Action::PickSound(n, k, on));
+                }
+                let at = format!("{}:{:04.1}", p.wish.at as i64 / 60, p.wish.at % 60.0);
+                if small(ui, auto, !working, format!("assistant.sound.{n}.{k}.go"), &at, "Go to this moment") {
+                    actions.push(Action::GoTo(p.wish.at));
+                }
+                if open {
+                    let now = LEVELS.iter().position(|l| l.0 == p.wish.level).unwrap_or(1);
+                    if small(ui, auto, !working, format!("assistant.sound.{n}.{k}.level"), crate::i18n::t(LEVELS[now].1), LEVELS[now].1) {
+                        actions.push(Action::SoundLevel(n, k, LEVELS[(now + 1) % LEVELS.len()].0));
+                    }
+                }
+            });
+            text(ui, &p.wish.why, 11.0, t.text_faint);
+        }
+        if let Some(why) = &o.problem {
+            text(ui, why, 11.5, t.danger);
+        }
+        ui.add_space(4.0);
+        match o.decided {
+            Decided::Open => {
+                text(ui, tl!("Nothing is added until you say so. Click a time to go there, and the level to change it."), 11.0, t.text_faint);
+                ui.horizontal(|ui| {
+                    let some = o.picks.iter().any(|p| p.on);
+                    if small(ui, auto, some && !working, format!("assistant.sound.{n}.add"), tl!("Add these"), "Add these") {
+                        actions.push(Action::DecideSounds(n, true));
+                    }
+                    if small(ui, auto, !working, format!("assistant.sound.{n}.none"), tl!("None"), "None") {
+                        actions.push(Action::DecideSounds(n, false));
+                    }
+                });
+            }
+            Decided::Yes => {
+                text(ui, tl!("Added. Listen to them, and move or change them on the timeline as you like."), 11.5, t.text_dim);
+            }
+            Decided::No => {
+                text(ui, tl!("You chose none of these."), 11.5, t.text_dim);
+            }
+        }
+    });
+    ui.add_space(6.0);
+}
+
+/// What the assistant keeps in mind: to read, correct and have forgotten.
+fn memory_view(a: &mut Assistant, s: &filmcraft_engine::Session, ui: &mut egui::Ui, t: &Tokens, auto: &mut Registry, actions: &mut Vec<Action>) {
+    let Some(m) = &mut a.memory else { return };
+    ui.horizontal(|ui| {
+        text(ui, tl!("What the assistant remembers"), 14.0, t.text);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if small(ui, auto, true, "assistant.memory.close".into(), tl!("Back"), "Back") {
+                actions.push(Action::Memory(false));
+            }
+        });
+    });
+    egui::ScrollArea::vertical().id_salt("assistant-memory").auto_shrink([false, false]).show(ui, |ui| {
+        text(ui, tl!("Kept on this computer. The notes that fit a request are sent with it to the AI you use."), 11.5, t.text_dim);
+        ui.add_space(6.0);
+        let r = ui.add(
+            egui::TextEdit::multiline(&mut m.text)
+                .hint_text(tl!("For example: captions in yellow, two words at a time"))
+                .char_limit(memory::LONGEST)
+                .desired_rows(2)
+                .desired_width(f32::INFINITY),
+        );
+        auto.add("assistant.memory.input", visible(ui, r.rect), &m.text);
+        ui.horizontal(|ui| {
+            let b = ui.checkbox(&mut m.here, RichText::new(tl!("Only for this project")).size(11.5));
+            auto.add("assistant.memory.here", visible(ui, b.rect), "Only for this project");
+            if small(ui, auto, !m.text.trim().is_empty(), "assistant.memory.add".into(), tl!("Remember"), "Remember") {
+                actions.push(Action::Run("assistant.memory.add", json!({"text": m.text, "scope": if m.here { "project" } else { "creator" }})));
+            }
+        });
+        if let Some(why) = &m.problem {
+            text(ui, why, 11.5, t.danger);
+        }
+        for (scope, title, none) in
+            [(Scope::Creator, tl!("For all your videos"), tl!("Nothing yet.")), (Scope::Project, tl!("Only for this project"), tl!("Nothing yet."))]
+        {
+            ui.add_space(10.0);
+            let notes = memory::notes(s, scope);
+            ui.horizontal(|ui| {
+                text(ui, title, 13.0, t.text);
+                if !notes.is_empty() && small(ui, auto, true, format!("assistant.memory.forgetAll.{}", scope.name()), tl!("Forget all"), "Forget all") {
+                    actions.push(Action::Run("assistant.memory.forget", json!({"all": true, "scope": scope.name()})));
+                }
+            });
+            if notes.is_empty() {
+                text(ui, none, 11.5, t.text_dim);
+            }
+            for n in notes {
+                ui.add_space(4.0);
+                card(ui, t, |ui| {
+                    if let Some((_, now)) = m.editing.as_mut().filter(|e| e.0 == n.id) {
+                        ui.add(egui::TextEdit::multiline(now).char_limit(memory::LONGEST).desired_rows(2).desired_width(f32::INFINITY));
+                        if small(ui, auto, !now.trim().is_empty(), format!("assistant.memory.save.{}", n.id), tl!("Save"), "Save") {
+                            actions.push(Action::Run("assistant.memory.correct", json!({"note": n.id, "text": now})));
+                        }
+                        return;
+                    }
+                    text(ui, &n.text, 12.0, t.text);
+                    if n.kind == Kind::Feedback {
+                        text(ui, tl!("From what you turned down"), 10.5, t.text_faint);
+                    }
+                    ui.horizontal(|ui| {
+                        if small(ui, auto, true, format!("assistant.memory.edit.{}", n.id), tl!("Correct"), "Correct") {
+                            m.editing = Some((n.id.clone(), n.text.clone()));
+                        }
+                        if small(ui, auto, true, format!("assistant.memory.forget.{}", n.id), tl!("Forget"), "Forget") {
+                            actions.push(Action::Run("assistant.memory.forget", json!({"note": n.id})));
+                        }
+                    });
+                });
+            }
+        }
+    });
 }

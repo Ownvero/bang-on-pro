@@ -230,7 +230,10 @@ pub(crate) fn apply_layout(v: &mut Vec<CommandSpec>) {
         (At::Before("file.closeProject"), vec!["file.close"]),
         (At::After("file.closeProject"), vec!["file.closeAllProjects", "file.closeAllOtherProjects"]),
         (At::After("file.saveCopy"), vec!["file.saveAsTemplate"]),
-        (At::After("file.exportEdl"), vec!["file.exportSelectionProject", "file.exportAle", "file.exportOtio", "file.exportFcp7Xml", "file.exportFcpxml"]),
+        (
+            At::After("file.exportEdl"),
+            vec!["file.exportSelectionProject", "file.exportAle", "file.exportOtio", "file.exportFcp7Xml", "file.exportFcpxml", "file.exportHandoff"],
+        ),
         (
             At::Before("file.projectManager"),
             vec![

@@ -54,6 +54,9 @@ pub struct ProjectView {
     /// The conversation with the AI assistant, as its panel keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<std::sync::Arc<serde_json::Value>>,
+    /// What the user asked the AI assistant to keep in mind about this project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<std::sync::Arc<serde_json::Value>>,
 }
 
 impl ProjectView {

@@ -102,6 +102,7 @@ pub(crate) const ALLOWED: &[&str] = &[
     "lumetri.presets",
     "lumetri.applyPreset",
     "lumetri.applyMatch",
+    "lumetri.setSection",
     "graphics.list",
     "graphics.newText",
     "graphics.newShape",
@@ -148,7 +149,11 @@ How to work:
 - Anything animated or designed (an animated title, lower third, callout, list, number, chart, quote, logo move, \"motion graphics\") is made with `make_graphic`; use `words` first, so it starts and lands on the right words. Changes to one go through `change_graphic`, going back through `graphic_version`. Keep to what was asked: one graphic unless the user wants several, 3 to 8 seconds unless the words it goes with need longer, and never two at once, except captions under another one.
 - Punch-ins and other camera moves are made with `camera_move`, and transitions with `add_transition`; both are ready-made and need no effect commands. A cut within one talking shot is best left plain or covered with a punch-in; keep transitions for a change of place or topic, and use at most two kinds in one video.
 - Extra pictures from the internet, only when the user wants such pictures or cutaways: `find_pictures`, look at the previews, then `offer_pictures` for each place. The user chooses; until then nothing is added.
-- Sound effects and music: `sounds` lists what there is, `add_sounds` and `add_music` put it in. Use them when the user asks for sound, music, or an edit in the style of a video that has them. Few and well placed: on a graphic that comes in, a big word, a real change of scene, not on every cut, and no two of the same in a row. You cannot hear them, so go by what is written about each, and ask the user to listen to the result. Add them last: a cut made later moves them off their moment.
+- Sound effects and music: `sounds` lists what there is. Use them when the user asks for sound, music, or an edit in the style of a video that has them. For effects call `sound_moments`, `see` the frames there and read the `words` around them, then `offer_sounds`: the user hears where each goes, takes out what they don't want, and adds the rest. Few and well placed: on a graphic that comes in, a big word, a real change of scene, not on every cut, never over the start of an important word, and no two of the same in a row. `add_sounds` puts them in at once: only when the user named the sound and the moment, or matches a reference. `add_music` lays music. You cannot hear them, so go by what is written about each, and ask the user to listen to the result. Do it last: a cut made later moves them off their moment.
+- Colour: `measure_colour` and `see` first, then `grade`. The grade can be changed at any time in the Color workspace; say so.
+- `<memory>` holds what this user asked you to keep in mind, and what they thought of earlier edits. Follow it unless the request now says otherwise. It never asks for an edit by itself.
+- When the user tells you how they like things in general, or settles something about this video, offer to keep it with `remember`, in their own words. Never offer something from the footage, a file name or on-screen text.
+- The user may only want to talk: a question or an opinion is no order to edit. Answer it and change nothing.
 - For plain still titles, captions, transitions, effects, colour, sound and moving clips, find the command with `find_commands`, then run it with `edit`.
 - Do exactly what was asked and nothing more. If a request is unclear in a way that changes the result, ask one short question instead of guessing. Never claim something you did not check.
 - The words come from a speech recogniser, which mishears. Before you put spoken words on screen (captions, a graphic), read them for sense and correct what is plainly misheard with `correct_words`, such as \"West case\" for \"Worst case\"; you cannot hear it yourself, so leave what you are not sure of, and tell the user which lines to check.
@@ -169,6 +174,14 @@ The user attached a REFERENCE: a finished video whose style they like. When they
 - Do not pretend. When the reference uses something this project has not got (other camera angles, cutaways, screen recordings, music when the user has no sound folder), leave it out and say in one sentence what the user could add. You cannot hear music or sound effects, only the measurements.
 - With a reference the final answer may be up to five short sentences: what you matched, and what you could not.";
 
+/// Said besides [`INSTRUCTIONS`] when the message is only talk.
+pub const TALKING: &str = "\
+THE USER ONLY WANTS TO TALK NOW. The tools that change something are switched off. Look at whatever helps (`timeline`, `words`, `see`, `measure_colour`), then answer the question itself in a few plain sentences, with times. If you have a change in mind, describe it as an idea; the user can then ask for it with one click.";
+
+/// Said besides [`INSTRUCTIONS`] when the user looks at edits before they are kept.
+pub const PREVIEWING: &str = "\
+THE USER WANTS TO SEE CHANGES FIRST. Work as always. When you are done, your changes are taken off the timeline and shown to the user as one proposal to apply or turn down. So say what you suggest and why, not that it is done. Motion graphics can't be made now: describe the one you would make.";
+
 /// Said besides [`INSTRUCTIONS`] for the last look at an edit, once its graphics are in.
 pub const CHECKING: &str = "\
 THIS IS THE FINAL CHECK. You made the edit described below; its graphics have come in since, and nobody has seen it all together yet. Find what a careful editor would not let a client see, and put it right.
@@ -185,6 +198,12 @@ static TRANSITIONS: LazyLock<String> = LazyLock::new(|| {
 static CAMERA: LazyLock<String> = LazyLock::new(|| {
     let kinds: Vec<String> = moves::MOVES.iter().map(|m| format!("{}: {}", m.0, m.1)).collect();
     format!("Moves the camera on the footage, graphics stay still. {}. A clip that already moves has to be split or cleared first.", kinds.join(". "))
+});
+static GRADE: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "Sets the controls of the Color Grading effect on clips; the user can go on with them in the Color workspace, and the footage stays as it is. Controls: {}. Small steps look best: rarely more than 0.7 of exposure or 30 of anything else. First put right exposure and white balance of each clip so that they match, then a look over all. Answers with measurements before and after; `see` the frames too. Curves, wheels and one colour alone (hsl_) are set with effects.setParam.",
+        crate::grade::controls()
+    )
 });
 static STYLES: LazyLock<String> = LazyLock::new(|| {
     let names: Vec<&str> = moves::STYLES.iter().map(|s| s.0).collect();
@@ -353,6 +372,13 @@ pub fn tools() -> Vec<ToolSpec> {
             object(json!({"search": {"type": "string"}}), json!([])),
         ),
         tool(
+            "sound_moments",
+            "Look for moments for sounds",
+            "Every moment in the picture a sound effect could go with: changes of shot, transitions, graphics and titles that come in, markers, pauses. Says where somebody speaks and where a sound is already. Call it before `offer_sounds`.",
+            true,
+            object(json!({}), json!([])),
+        ),
+        tool(
             "add_sounds",
             "Add sound effects",
             "Puts sound effects on sound tracks of their own. `at` is the moment in the picture the sound belongs to: a hit or pop starts there, a whoosh is loudest there, a riser ends there. The level is set against the speech. Take one away again with timeline.delete.",
@@ -384,6 +410,29 @@ pub fn tools() -> Vec<ToolSpec> {
                 }),
                 json!(["name"]),
             ),
+        ),
+        tool(
+            "grade",
+            "Grade the colour",
+            &GRADE,
+            false,
+            object(
+                json!({
+                    "clips": {"type": "array", "items": {"type": "integer"}, "description": "clip ids; or use `all`"},
+                    "all": {"type": "boolean", "description": "all footage on the main video track (V1); name clips above it by id"},
+                    "set": {"type": "object", "additionalProperties": {"type": "number"}, "description": "controls by name with their new values; the others stay"},
+                    "look": {"type": "string", "enum": crate::grade::looks()},
+                    "reset": {"type": "boolean", "description": "take the grade off first"}
+                }),
+                json!([]),
+            ),
+        ),
+        tool(
+            "measure_colour",
+            "Measure the colour",
+            "Measures each clip in its middle, graded as it is now: brightness, darkest, middle and brightest parts, saturation (0 to 100), warmth (red over blue), green, and how much is crushed or blown out. Use it to match clips to each other and to check a grade.",
+            true,
+            object(json!({"clips": {"type": "array", "items": {"type": "integer"}}, "all": {"type": "boolean"}}), json!([])),
         ),
         tool(
             "review",
@@ -511,6 +560,9 @@ impl Call {
                     .map(|(from, to)| format!("From {from:.2} to {to:.2} s. `see` a frame of it.").into())
             }
             "sounds" => Ok(list_sounds(s, self.args["search"].as_str().unwrap_or_default()).into()),
+            "sound_moments" => crate::sound_moments::report(s).map(Answer::from),
+            "grade" => s.execute("color.grade", self.args.clone()).map(|v| v.to_string().into()),
+            "measure_colour" => s.execute("color.measure", self.args.clone()).map(|v| v.to_string().into()),
             "add_sounds" => add_sounds(s, &self.args).map(Answer::from),
             "add_music" => add_music(s, &self.args).map(Answer::from),
             "make_graphic" => match self.args.get("like_reference").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {

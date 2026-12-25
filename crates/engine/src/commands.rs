@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::{EngineError, Result, Session};
 
-type Run = fn(&mut Session, &Value) -> Result<Value>;
+pub(crate) type Run = fn(&mut Session, &Value) -> Result<Value>;
 type Enabled = fn(&Session) -> std::result::Result<(), String>;
 
 /// Metadata + implementation for one command.
@@ -4265,6 +4265,10 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::multicam::commands());
     v.extend(crate::essential_sound::commands());
     v.extend(crate::color::commands());
+    v.extend(crate::memory::commands());
+    v.extend(crate::grade::commands());
+    v.extend(crate::sound_moments::commands());
+    v.extend(crate::handoff::commands());
     v.extend(crate::graphics::commands());
     v.extend(crate::graphic_templates::commands());
     v.extend(crate::shortcuts::commands());
@@ -5484,6 +5488,7 @@ fn open_project(s: &mut Session, path: &str) -> Result<Value> {
     crate::masks::discard_jobs(s);
     install_project(s, loaded.project, Some(path.to_string()), true);
     s.set_chat(loaded.view.as_ref().and_then(|v| v.chat.clone()));
+    s.restore_project_notes(loaded.view.as_ref().and_then(|v| v.notes.as_deref()));
     if let Some(view) = loaded.view.filter(|_| s.prefs.timeline.restore_open_sequences) {
         s.restore_project_view(view);
     }
@@ -5511,6 +5516,7 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     let saved_at = per.local_time(c.meta.saved_unix);
     let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
     install_project(s, loaded.project, c.meta.project_path.clone(), false);
+    s.restore_project_notes(loaded.view.as_ref().and_then(|v| v.notes.as_deref()));
     s.set_chat(loaded.view.and_then(|v| v.chat));
     if let Some(seq) = s.state.active_sequence {
         s.events.push(crate::Event::OpenSequence(seq));

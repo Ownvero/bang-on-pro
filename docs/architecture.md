@@ -797,6 +797,15 @@ stores a login, and API keys in the environment are not passed on.
   program, started with `--assistant-tools`, which forwards each call to the port. The editor answers
   on its main thread (`Chat::poll`, once per frame). An app whose output shows any other tool is
   stopped (`Event::Strayed`).
+- **OpenCode** (`assistant::opencode`) merges every configuration it finds, so it gets a private `HOME` and a
+  configuration of ours that denies all tools but `editor_*`; only providers are taken from the user's. Versions
+  outside those checked are refused. It has no last word, so a request is done when the program ends by itself.
+- **Talk, orders and proposals**: `assistant::talk` tells them apart before any AI sees the message, and `Way::refuses`
+  keeps changing tools from a request that is only talk. `engine::proposal::Held` makes the edit, undoes it and
+  applies it with redo, so what was shown is what is kept.
+- **Memory**: `engine::memory` (`assistant.memory.*`), in a file beside the preferences or in `ProjectView::notes`.
+- **Suggestions the user decides on** are entries of the conversation: `Proposal`, `Remember`, `Sounds`
+  (`engine::sound_moments` checks them first). Grading is `engine::grade`. Use: [ai-assistant.md](ai-assistant.md).
 - **Which model**: `Ai` is a `Provider` and a model id, kept per AI app in
   `Preferences::assistant_models`; none means the app decides. It goes to the app as it is, for the
   edit and its graphics alike. Codex is asked for its catalogue (`codex debug models`); Claude Code
@@ -804,7 +813,7 @@ stores a login, and API keys in the environment are not passed on.
 - **Undo**: `Turn` joins a request into one undo step unless the user edited meanwhile. `put_back`
   restores one removed part by trimming its neighbour out over it.
 - **The conversation is stored in the project** (`ProjectView::chat`, set through `Session::set_chat`)
-  and goes when another project is opened. Undo does not survive reopening, so old requests have no
+  and goes when another project is opened; a change to it makes the project unsaved, so closing asks. Undo does not survive reopening, so old requests have no
   Undo button. Whoever gets the project file gets the conversation.
 - **Motion graphics** (`make_graphic`, `change_graphic`, `graphic_version`). `engine::motion_graphics`
   puts a Transparent Video clip on the timeline at once (`order`) and later makes it show the movie

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::opencode;
 use crate::provider::{command, output};
 use crate::server::{Server, TOOL_TIMEOUT};
 use crate::{ADDR_VAR, Ai, Provider, SERVER, TOKEN_VAR, TOOLS_ARG};
@@ -54,12 +55,24 @@ const CODEX_OFF: &[&str] = &[
 pub struct Run {
     pub events: Receiver<Event>,
     child: Arc<Mutex<Child>>,
+    /// Its private folder.
+    place: std::path::PathBuf,
 }
 
 impl Drop for Run {
     fn drop(&mut self) {
         self.stop();
+        // the thread that reads its output does this too, but not when the editor itself is closing
+        let _ = std::fs::remove_dir_all(&self.place);
     }
+}
+
+/// A new folder only this user can open: it holds the token of the tools.
+pub(crate) fn private_dir() -> std::io::Result<tempfile::TempDir> {
+    let mut b = tempfile::Builder::new();
+    #[cfg(unix)]
+    b.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    b.prefix("bang-on-ai-").tempdir()
 }
 
 impl Run {
@@ -69,7 +82,11 @@ impl Run {
         let provider = ai.provider;
         let exe = provider.find().ok_or_else(|| format!("{} is not installed", provider.app()))?;
         let this = std::env::current_exe().map_err(|e| e.to_string())?;
-        Self::start_with(ai, &exe, &this, server, instructions, request, careful, wake).map_err(|e| format!("{} did not start: {e}", provider.app()))
+        let mut ai = ai.clone();
+        if provider == Provider::OpenCode {
+            ai.model = Some(opencode::ready(&exe, ai.model.as_deref())?);
+        }
+        Self::start_with(&ai, &exe, &this, server, instructions, request, careful, wake).map_err(|e| format!("{} did not start: {e}", provider.app()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -86,7 +103,8 @@ impl Run {
         let provider = ai.provider;
         // an empty folder only this user can read: the AI app finds no project files to load, and the
         // token is not on a command line others can list
-        let dir = tempfile::Builder::new().prefix("bang-on-ai-").tempdir()?;
+        let dir = private_dir()?;
+        let place = dir.path().to_path_buf();
         let work = dir.path().join("work");
         std::fs::create_dir(&work)?;
         let mut c = command(exe);
@@ -110,6 +128,10 @@ impl Run {
                 antigravity(&mut c, dir.path(), &work, this, server, ai.model.as_deref())?;
                 let prompt = format!("<instructions>\n{instructions}\n</instructions>\n\n{request}");
                 format!("{}\n", json!({"event": "user", "message": {"content": prompt}}))
+            }
+            Provider::OpenCode => {
+                c = opencode::start(exe, dir.path(), &work, this, server, instructions, ai.model.as_deref().unwrap_or_default())?;
+                request.to_string()
             }
         };
         #[cfg(unix)]
@@ -137,6 +159,8 @@ impl Run {
                 String::from_utf8_lossy(&s).into_owned()
             });
             let mut ended = false;
+            // OpenCode has no last word: it is done when it ends by itself
+            let (mut said, mut used) = (None, false);
             let mut agy_conversation: Option<String> = None;
             for line in stdout.map(BufReader::new).into_iter().flat_map(|r| r.lines()).map_while(Result::ok) {
                 let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
@@ -146,7 +170,11 @@ impl Run {
                         agy_conversation = Some(cid.to_string());
                     }
                 }
+                used |= v["type"] == "tool_use";
                 for e in read(provider, &v, agy_conversation.as_deref()) {
+                    if let Event::Said(t) = &e {
+                        said = Some(t.clone());
+                    }
                     let strayed = matches!(e, Event::Strayed(_));
                     ended |= !matches!(e, Event::Said(_));
                     let _ = tx.send(e);
@@ -160,6 +188,16 @@ impl Run {
                 }
             }
             let status = wait(&running);
+            if !ended && provider == Provider::OpenCode && status.is_some_and(|s| s.success()) {
+                ended = true;
+                let _ = tx.send(match said {
+                    Some(t) if !used && opencode::wrote_a_call(&t) => {
+                        Event::Failed("This model wrote its edits as text instead of making them, so nothing was changed. Choose another model.".into())
+                    }
+                    Some(_) => Event::Done,
+                    None => Event::Failed("The model gave no answer. Its context may be too short; try a longer one or a larger model.".into()),
+                });
+            }
             if !ended {
                 let why = errors.join().unwrap_or_default();
                 log::warn!("assistant: {} ended early ({status:?}): {}", provider.app(), why.trim());
@@ -170,7 +208,7 @@ impl Run {
             drop(dir);
             wake();
         })?;
-        Ok(Run { events, child })
+        Ok(Run { events, child, place })
     }
 
     /// Stops the AI app. Edits it already made stay.
@@ -273,12 +311,7 @@ fn antigravity(c: &mut Command, dir: &Path, work: &Path, this: &Path, server: &S
     // Mark every editor tool eager so `agy` calls `mcp_editor_<tool>` directly in one turn instead
     // of reading schema files from disk first.
     let mut eager_tools = serde_json::Map::new();
-    for name in filmcraft_engine::assistant::tools()
-        .into_iter()
-        .map(|t| t.name)
-        .chain(crate::stock::tools().into_iter().map(|t| t.name))
-        .chain(crate::design::TOOL_NAMES.iter().copied())
-    {
+    for name in crate::chat::all_tools().into_iter().map(|t| t.name).chain(crate::design::TOOL_NAMES.iter().copied()) {
         eager_tools.insert(name.into(), json!({"eager": true}));
     }
     let mcp_config = json!({
@@ -335,6 +368,7 @@ fn read(provider: Provider, v: &Value, agy_conversation: Option<&str>) -> Vec<Ev
         Provider::Claude => read_claude(v),
         Provider::ChatGpt => read_codex(v),
         Provider::Antigravity => read_agy(v, agy_conversation),
+        Provider::OpenCode => opencode::read(v),
     }
 }
 

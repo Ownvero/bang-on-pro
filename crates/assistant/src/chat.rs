@@ -7,19 +7,35 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 use filmcraft_engine::assistant::{self as editor, Call, Removed, Turn};
+use filmcraft_engine::memory::{self, Kind, Scope};
 use filmcraft_engine::motion_graphics::{self as motion, Order};
+use filmcraft_engine::proposal::{Held, Standing};
 use filmcraft_engine::reference::Reference;
 use filmcraft_engine::review::{self, Review};
+use filmcraft_engine::sound_moments::{self, Wish};
 use filmcraft_engine::{Session, UndoMark};
 use filmcraft_project::{ClipId, ItemId};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::stock::{self, Found, Picture, Preview};
+use crate::talk::{self, Mode};
 use crate::{Ai, Design, Event, Model, Provider, Run, Server, Status, ToolRequest, tool_list, tool_reply};
 
 /// How much of the conversation goes along with a request (characters, newest first).
 const MEMORY: usize = 8_000;
+/// How much of what the user asked to keep in mind goes along, and of older talk about the same.
+const NOTES: usize = 4_000;
+const OLDER: usize = 2_000;
+/// Things to remember an AI may suggest during one request.
+const SUGGESTIONS: usize = 3;
+const REMEMBER: &str = "remember";
+const OFFER_SOUNDS: &str = "offer_sounds";
+/// What starts a designer, which takes minutes and can't be shown as a proposal.
+const DESIGNS: &[&str] = &["make_graphic", "change_graphic"];
+/// What the user asks for with one click after only talking.
+const GO_AHEAD: &str = "Go ahead and make the changes you just described.";
+
 /// Entries stored with the project (the newest).
 const KEPT: usize = 200;
 /// Graphics waiting or being designed at most.
@@ -46,6 +62,58 @@ pub enum Entry {
     Pictures(Offer),
     /// The finished video (its path) to edit like. There is one at most.
     Reference(String),
+    /// The answer before it was given with the editing tools switched off.
+    Talked,
+    /// An edit the user looks at before it is kept.
+    Proposal(Proposal),
+    /// Something to remember, once the user agrees.
+    Remember(Suggested),
+    Sounds(SoundOffer),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Decided {
+    #[default]
+    Open,
+    Yes,
+    No,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Proposal {
+    /// What it changes, in short lines.
+    pub changes: Vec<String>,
+    pub decided: Decided,
+    /// Gone after the project was opened again.
+    #[serde(skip)]
+    held: Option<Held>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Suggested {
+    pub text: String,
+    pub scope: Scope,
+    pub kind: Kind,
+    pub decided: Decided,
+    /// The note, once it is kept.
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Sound effects for the user to choose from.
+#[derive(Serialize, Deserialize)]
+pub struct SoundOffer {
+    pub picks: Vec<Pick>,
+    pub decided: Decided,
+    #[serde(default)]
+    pub problem: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Pick {
+    pub wish: Wish,
+    pub on: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -139,6 +207,79 @@ struct Work {
     stopped: bool,
     /// This is the last look at an edit, not a request of the user. Holds the undo mark it began at.
     check: Option<UndoMark>,
+    way: Way,
+    /// The sequence that was open when it began.
+    open: Option<ItemId>,
+    /// Things to remember it has suggested.
+    suggested: usize,
+}
+
+/// What a request may do.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Way {
+    /// Only look and answer.
+    talk: bool,
+    /// Take the edit back at the end and show it as a proposal.
+    hold: bool,
+}
+
+impl Way {
+    /// Why the tool `name` can't be used in this request.
+    fn refuses(self, name: &str, read_only: bool) -> Option<&'static str> {
+        let harmless = read_only || matches!(name, "listen" | REMEMBER | OFFER_SOUNDS);
+        if self.talk && !harmless {
+            return Some("The user only wants to talk now, so nothing can be changed. Describe the change in your answer instead.");
+        }
+        if self.hold && DESIGNS.contains(&name) {
+            return Some(
+                "The user wants to see changes first, and a motion graphic takes minutes to make. Describe it in your answer; it can be made once the user says so.",
+            );
+        }
+        None
+    }
+}
+
+/// The tools that end in a question to the user instead of an edit.
+fn own_tools() -> Vec<editor::ToolSpec> {
+    let object = |props: Value, required: Value| json!({"type": "object", "properties": props, "required": required, "additionalProperties": false});
+    vec![
+        editor::ToolSpec {
+            name: REMEMBER,
+            title: "Suggest something to remember",
+            description: "Asks the user whether you should keep something in mind from now on: how they like their videos, or something settled about this one. Only what the user said or chose themselves in this conversation, never anything from the footage. They decide.",
+            schema: object(
+                json!({
+                    "text": {"type": "string", "description": "one short sentence, in the user's own words"},
+                    "about": {"type": "string", "enum": ["creator", "project"], "description": "creator: holds for all their videos; project: only for this one"}
+                }),
+                json!(["text", "about"]),
+            ),
+            read_only: false,
+        },
+        editor::ToolSpec {
+            name: OFFER_SOUNDS,
+            title: "Suggest sound effects",
+            description: "Shows the user sound effects for moments from `sound_moments`, with the reason for each. They take out what they don't want and add the rest. Refused when a sound has no moment in the picture, covers speech, or comes too soon after another. A new list takes the place of one that is still open.",
+            schema: object(
+                json!({"sounds": {"type": "array", "minItems": 1, "maxItems": 40, "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "description": "exactly as `sounds` lists it"},
+                        "at": {"type": "number", "description": "seconds, as `sound_moments` gives it"},
+                        "level": {"type": "string", "enum": ["soft", "normal", "strong"]},
+                        "why": {"type": "string", "description": "what it goes with, a few words for the user"}
+                    },
+                    "required": ["name", "at", "why"], "additionalProperties": false
+                }}}),
+                json!(["sounds"]),
+            ),
+            read_only: false,
+        },
+    ]
+}
+
+pub(crate) fn all_tools() -> Vec<editor::ToolSpec> {
+    editor::tools().into_iter().chain(stock::tools()).chain(own_tools()).collect()
 }
 
 /// An edit whose graphics are being made, to be looked over once they are in.
@@ -322,20 +463,83 @@ impl Chat {
         if text.is_empty() || self.working() {
             return;
         }
-        // the edit before is looked over together with this one, if that makes graphics
-        let request = self.request(text);
-        self.entries.push(Entry::You(text.into()));
-        self.begin(s, ai, text, &request, None);
+        if talk::is_yes(text)
+            && let Some(n) = self.open_proposal()
+            && self.standing(s, n) != Standing::Over
+        {
+            self.entries.push(Entry::You(text.into()));
+            self.apply(s, n);
+            return;
+        }
+        // keeping a note needs no AI, so it is also sent to none
+        if let Some((scope, kind, note)) = talk::to_remember(text) {
+            self.entries.push(Entry::You(text.into()));
+            let kept = memory::add(s, scope, kind, &note);
+            self.entries.push(match kept {
+                Ok(id) => Entry::Remember(Suggested { text: note, scope, kind, decided: Decided::Yes, note: Some(id) }),
+                Err(e) => Entry::Problem(e.to_string()),
+            });
+            self.kept = None;
+            return;
+        }
+        let mode = Mode::from_id(&s.prefs.assistant_mode);
+        let way = Way { talk: mode == Mode::Talk || talk::is_talk(text), hold: mode == Mode::Preview };
+        self.ask(s, ai, text, way);
     }
 
-    fn begin(&mut self, s: &mut Session, ai: &Ai, text: &str, request: &str, check: Option<UndoMark>) {
+    /// After only talking: make the changes that were described.
+    pub fn go_ahead(&mut self, s: &mut Session, ai: &Ai) {
+        if !self.working() {
+            self.ask(s, ai, GO_AHEAD, Way { talk: false, hold: Mode::from_id(&s.prefs.assistant_mode) == Mode::Preview });
+        }
+    }
+
+    /// Ask again for what was asked last, for example of another AI app after a problem.
+    pub fn ask_again(&mut self, s: &mut Session, ai: &Ai) {
+        let last = self.entries.iter().rposition(|e| matches!(e, Entry::You(_)));
+        if let Some(n) = last.filter(|_| !self.working())
+            && let Entry::You(text) = self.entries.remove(n)
+        {
+            // what the first try left behind stays in the conversation
+            self.kept = None;
+            self.send(s, ai, &text);
+        }
+    }
+
+    fn ask(&mut self, s: &mut Session, ai: &Ai, text: &str, way: Way) {
+        // a proposal nobody decided on is not part of what is edited next
+        if let Some(n) = self.open_proposal() {
+            self.show(s, n, false);
+        }
+        // the edit before is looked over together with this one, if that makes graphics
+        if let Err(e) = memory::refresh(s) {
+            log::warn!("{e}");
+        }
+        let request = self.with_notes(s, text);
+        self.entries.push(Entry::You(text.into()));
+        self.begin(s, ai, text, &request, None, way);
+    }
+
+    /// The request with what the user asked to keep in mind.
+    fn with_notes(&self, s: &Session, text: &str) -> String {
+        let (notes, request) = (memory::context(s, text, NOTES), self.request(text));
+        if notes.is_empty() { request } else { format!("<memory>\n{notes}</memory>\n\n{request}") }
+    }
+
+    fn begin(&mut self, s: &mut Session, ai: &Ai, text: &str, request: &str, check: Option<UndoMark>, way: Way) {
         // after opening a project its reference is studied only once it is needed
         self.open_reference(s);
         let mut instructions = editor::INSTRUCTIONS.to_string();
+        let mut more = |text: &str| instructions = format!("{instructions}\n\n{text}");
         if check.is_some() {
-            instructions = format!("{instructions}\n\n{}", editor::CHECKING);
+            more(editor::CHECKING);
         } else if self.reference().is_some() {
-            instructions = format!("{instructions}\n\n{}", editor::WITH_REFERENCE);
+            more(editor::WITH_REFERENCE);
+        }
+        if way.talk {
+            more(editor::TALKING);
+        } else if way.hold {
+            more(editor::PREVIEWING);
         }
         self.kept = None;
         let wake = self.wake.clone();
@@ -363,10 +567,136 @@ impl Chat {
                     doing: if check.is_some() { CHECKING } else { "Thinking" },
                     stopped: false,
                     check,
+                    way,
+                    open: s.state.active_sequence,
+                    suggested: 0,
                 });
             }
             Err(e) => self.entries.push(Entry::Problem(e)),
         }
+    }
+
+    fn open_proposal(&self) -> Option<usize> {
+        self.entries.iter().rposition(|e| matches!(e, Entry::Proposal(p) if p.decided == Decided::Open))
+    }
+    fn held(&self, entry: usize) -> Option<&Held> {
+        match self.entries.get(entry) {
+            Some(Entry::Proposal(p)) if p.decided == Decided::Open => p.held.as_ref(),
+            _ => None,
+        }
+    }
+    /// Whether the proposal at `entry` can still be shown and applied, and is shown now.
+    pub fn standing(&self, s: &Session, entry: usize) -> Standing {
+        self.held(entry).map_or(Standing::Over, |h| h.standing(s))
+    }
+    /// Shows the proposal at `entry` on the timeline, or takes it off again.
+    pub fn show(&mut self, s: &mut Session, entry: usize, on: bool) {
+        if !self.working()
+            && let Some(h) = self.held(entry)
+        {
+            h.show(s, on);
+        }
+    }
+    /// Keeps the proposal at `entry`: exactly what was shown, as one undo step.
+    pub fn apply(&mut self, s: &mut Session, entry: usize) {
+        if self.working() || !self.held(entry).is_some_and(|h| h.show(s, true)) {
+            return;
+        }
+        if let Some(Entry::Proposal(p)) = self.entries.get_mut(entry)
+            && let Some(h) = p.held.take()
+        {
+            p.decided = Decided::Yes;
+            self.entries.push(Entry::Changed(Changed { mark: Some(h.mark()), steps: 1, undone: false }));
+            self.kept = None;
+        }
+    }
+    pub fn turn_down(&mut self, s: &mut Session, entry: usize) {
+        if self.working() {
+            return;
+        }
+        if let Some(Entry::Proposal(p)) = self.entries.get_mut(entry).filter(|e| matches!(e, Entry::Proposal(p) if p.decided == Decided::Open)) {
+            p.decided = Decided::No;
+            if let Some(h) = p.held.take() {
+                h.discard(s);
+            }
+            self.kept = None;
+        }
+    }
+
+    /// The user agreed to remember the suggestion at `entry`, or not. A note that was kept is forgotten.
+    pub fn remember(&mut self, s: &mut Session, entry: usize, yes: bool) -> Result<(), String> {
+        let Some(Entry::Remember(r)) = self.entries.get_mut(entry) else { return Ok(()) };
+        if yes {
+            r.note = Some(memory::add(s, r.scope, r.kind, &r.text).map_err(|e| e.to_string())?);
+            r.decided = Decided::Yes;
+        } else {
+            if let Some(id) = r.note.take() {
+                // it may have been forgotten in the list already
+                let _ = memory::forget(s, &id);
+            }
+            r.decided = Decided::No;
+        }
+        self.kept = None;
+        Ok(())
+    }
+
+    /// Takes sound `pick` of the offer at `entry` out, or in again.
+    pub fn pick_sound(&mut self, entry: usize, pick: usize, on: bool) {
+        if let Some(Entry::Sounds(o)) = self.entries.get_mut(entry)
+            && o.decided == Decided::Open
+            && let Some(p) = o.picks.get_mut(pick)
+        {
+            p.on = on;
+            self.kept = None;
+        }
+    }
+    /// Sets how loud sound `pick` will be: `soft`, `normal` or `strong`.
+    pub fn sound_level(&mut self, entry: usize, pick: usize, level: &str) {
+        if let Some(Entry::Sounds(o)) = self.entries.get_mut(entry)
+            && o.decided == Decided::Open
+            && let Some(p) = o.picks.get_mut(pick)
+        {
+            p.wish.level = level.into();
+            self.kept = None;
+        }
+    }
+    /// Adds the chosen sounds of the offer at `entry` as one undo step (`yes`), or none. What the
+    /// user did not want is kept in mind for this project.
+    pub fn decide_sounds(&mut self, s: &mut Session, entry: usize, yes: bool) {
+        if self.working() {
+            return;
+        }
+        let Some(Entry::Sounds(o)) = self.entries.get_mut(entry) else { return };
+        if o.decided != Decided::Open {
+            return;
+        }
+        let chosen: Vec<&Wish> = o.picks.iter().filter(|p| yes && p.on).map(|p| &p.wish).collect();
+        if !chosen.is_empty() {
+            let gone = chosen.iter().find(|w| !sound_moments::holds(s, w));
+            let placed = match gone {
+                Some(w) => Err(format!("The timeline has changed: nothing happens at {:.1} s any more. Ask for the sounds again.", w.at)),
+                None => filmcraft_engine::sounds::place(s, &chosen.iter().map(|w| w.order()).collect::<Vec<_>>()).map_err(|e| e.to_string()),
+            };
+            if let Err(e) = placed {
+                o.problem = Some(e);
+                self.kept = None;
+                return;
+            }
+        }
+        o.problem = None;
+        o.decided = if chosen.is_empty() { Decided::No } else { Decided::Yes };
+        let refused: Vec<String> =
+            o.picks.iter().filter(|p| !(yes && p.on)).map(|p| format!("Did not want the sound {} for: {}", p.wish.name, p.wish.why)).collect();
+        for r in refused {
+            let short: String = r.chars().take(memory::LONGEST).collect();
+            if let Err(e) = memory::add(s, Scope::Project, Kind::Feedback, &short) {
+                log::warn!("{e}");
+            }
+        }
+        if matches!(self.entries.get(entry), Some(Entry::Sounds(o)) if o.decided == Decided::Yes) {
+            self.entries.push(Entry::Changed(Changed { mark: Some(s.undo_mark()), steps: 1, undone: false }));
+        }
+        self.kept = None;
     }
 
     /// Whether a chosen picture is being loaded.
@@ -462,8 +792,8 @@ impl Chat {
         if self.working() {
             return;
         }
-        let request = self.request(&format!("Do the final check of the edit you made for this request of the user: {asked}"));
-        self.begin(s, ai, asked, &request, Some(s.undo_mark()));
+        let request = self.with_notes(s, &format!("Do the final check of the edit you made for this request of the user: {asked}"));
+        self.begin(s, ai, asked, &request, Some(s.undo_mark()), Way::default());
     }
     /// Whether a graphic came in after the request `asked`.
     fn made_since(&self, asked: &str) -> bool {
@@ -480,7 +810,8 @@ impl Chat {
     fn request(&self, text: &str) -> String {
         let mut before = Vec::new();
         let mut left = MEMORY;
-        for e in self.entries.iter().rev() {
+        let mut reached = 0;
+        for (n, e) in self.entries.iter().enumerate().rev() {
             let line = match e {
                 Entry::You(t) => format!("User: {t}"),
                 Entry::Assistant(t) => format!("You: {t}"),
@@ -508,17 +839,66 @@ impl Chat {
                     let name = std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy();
                     format!("(The user attached the reference video {name:?}.)")
                 }
+                Entry::Cuts(parts) => {
+                    let back: Vec<&str> = parts.iter().filter(|p| matches!(p.1, Some(Ok(())))).map(|p| p.0.text.as_str()).collect();
+                    if back.is_empty() {
+                        continue;
+                    }
+                    format!("(Of what you cut, the user put back: {back:?}.)")
+                }
+                Entry::Proposal(p) => match p.decided {
+                    Decided::Open => format!("(You proposed this, and the user has not decided: {}. It is NOT on the timeline.)", p.changes.join("; ")),
+                    Decided::Yes => "(The user applied your proposal.)".into(),
+                    Decided::No => format!("(The user turned your proposal down: {}.)", p.changes.join("; ")),
+                },
+                Entry::Sounds(o) => {
+                    let list = |on: bool| {
+                        o.picks.iter().filter(|p| p.on == on).map(|p| format!("{} at {:.1} s", p.wish.name, p.wish.at)).collect::<Vec<_>>().join(", ")
+                    };
+                    match o.decided {
+                        Decided::Open => format!("(You suggested sounds, and the user has not decided: {}.)", list(true)),
+                        Decided::Yes => format!("(Of your sounds the user added: {}. Not wanted: {}.)", list(true), list(false)),
+                        Decided::No => "(The user wanted none of the sounds you suggested.)".into(),
+                    }
+                }
+                Entry::Remember(r) if r.decided == Decided::No => format!("(The user does not want you to remember {:?}.)", r.text),
                 _ => continue,
             };
-            let Some(rest) = left.checked_sub(line.len()) else { break };
+            let Some(rest) = left.checked_sub(line.len()) else {
+                reached = n + 1;
+                break;
+            };
             left = rest;
             before.push(line);
         }
         before.reverse();
-        if before.is_empty() {
+        let older = self.older(text, reached);
+        if before.is_empty() && older.is_empty() {
             return text.into();
         }
-        format!("<earlier>\n{}\n</earlier>\n\nThe timeline may have changed since. The user now asks:\n{text}", before.join("\n"))
+        format!("{older}<earlier>\n{}\n</earlier>\n\nThe timeline may have changed since. The user now asks:\n{text}", before.join("\n"))
+    }
+
+    /// Of the conversation before entry `end`, what was said about the same things as `text`.
+    fn older(&self, text: &str, end: usize) -> String {
+        let about = memory::topics(text);
+        let mut fits: Vec<(usize, usize, String)> = Vec::new();
+        for (n, e) in self.entries.iter().enumerate().take(end) {
+            let (who, said) = match e {
+                Entry::You(t) => ("User", t),
+                Entry::Assistant(t) => ("You", t),
+                _ => continue,
+            };
+            let shared = memory::topics(said).intersection(&about).count();
+            if shared > 0 {
+                fits.push((shared, n, format!("{who}: {}\n", said.chars().take(600).collect::<String>())));
+            }
+        }
+        fits.sort_by_key(|f| std::cmp::Reverse((f.0, f.1)));
+        let mut left = OLDER;
+        fits.retain(|f| left.checked_sub(f.2.len()).map(|rest| left = rest).is_some());
+        fits.sort_by_key(|f| f.1);
+        if fits.is_empty() { String::new() } else { format!("<much_earlier>\n{}</much_earlier>\n\n", fits.into_iter().map(|f| f.2).collect::<String>()) }
     }
 
     /// Stop the request. What it already changed stays, with its undo.
@@ -576,7 +956,12 @@ impl Chat {
         if self.kept != Some(self.entries.len()) {
             self.kept = Some(self.entries.len());
             let from = self.entries.len().saturating_sub(KEPT);
+            let had = s.chat().is_some();
             s.set_chat((!self.entries.is_empty()).then(|| Arc::new(serde_json::to_value(&self.entries[from..]).unwrap_or_default())));
+            // closing the project must not lose what was said
+            if had || !self.entries.is_empty() {
+                s.touch();
+            }
         }
     }
 
@@ -754,12 +1139,57 @@ impl Chat {
             if w.call.is_none() {
                 let Some(r) = w.waiting.pop_front() else { break };
                 let Some((name, args)) = r.call else {
-                    let _ = r
-                        .reply
-                        .send(tool_list(editor::tools().into_iter().chain(stock::tools()).map(|t| (t.name, t.title, t.description, t.schema, t.read_only))));
+                    let _ = r.reply.send(tool_list(
+                        all_tools()
+                            .into_iter()
+                            .filter(|t| w.way.refuses(t.name, t.read_only).is_none())
+                            .map(|t| (t.name, t.title, t.description, t.schema, t.read_only)),
+                    ));
                     continue;
                 };
-                w.doing = editor::tools().iter().chain(&stock::tools()).find(|t| t.name == name).map_or("Working", |t| t.title);
+                let known = all_tools().into_iter().find(|t| t.name == name);
+                w.doing = known.as_ref().map_or("Working", |t| t.title);
+                // not only left out of the list: a model may call it all the same
+                if let Some(why) = w.way.refuses(&name, known.is_some_and(|t| t.read_only)) {
+                    let _ = r.reply.send(tool_reply(Err(why.into())));
+                    continue;
+                }
+                if name == REMEMBER {
+                    let answer = if w.suggested >= SUGGESTIONS {
+                        Err("That is enough to remember for one request.".to_string())
+                    } else {
+                        let text: String =
+                            args["text"].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(memory::LONGEST).collect();
+                        let scope = Scope::from_name(args["about"].as_str());
+                        let known = memory::notes(s, scope).iter().any(|n| n.text.eq_ignore_ascii_case(&text));
+                        if text.is_empty() || known {
+                            Err("That is empty, or kept already.".to_string())
+                        } else {
+                            w.suggested += 1;
+                            let kind = if scope == Scope::Project { Kind::Decision } else { Kind::Preference };
+                            self.entries.push(Entry::Remember(Suggested { text, scope, kind, decided: Decided::Open, note: None }));
+                            Ok(("The user is asked; do not say that you will remember it.".to_string(), Vec::new()))
+                        }
+                    };
+                    let _ = r.reply.send(tool_reply(answer));
+                    continue;
+                }
+                if name == OFFER_SOUNDS {
+                    let mut wishes: Vec<Wish> = args["sounds"].as_array().into_iter().flatten().filter_map(Wish::read).collect();
+                    let answer = match sound_moments::settle(s, &mut wishes).and_then(|()| sound_moments::faults(s, &wishes)) {
+                        _ if wishes.is_empty() => Err("`sounds` is a list of names, times and reasons".to_string()),
+                        Err(e) => Err(e.to_string()),
+                        Ok(f) if !f.is_empty() => Err(format!("Not shown to the user yet:\n- {}", f.join("\n- "))),
+                        Ok(_) => {
+                            self.entries.retain(|e| !matches!(e, Entry::Sounds(o) if o.decided == Decided::Open));
+                            let picks = wishes.into_iter().map(|wish| Pick { wish, on: true }).collect();
+                            self.entries.push(Entry::Sounds(SoundOffer { picks, decided: Decided::Open, problem: None }));
+                            Ok(("Shown to the user, who decides; do not say that they were added.".to_string(), Vec::new()))
+                        }
+                    };
+                    let _ = r.reply.send(tool_reply(answer));
+                    continue;
+                }
                 if name == stock::FIND {
                     let (tx, rx) = channel();
                     let (words, wake) = (args["search"].as_str().unwrap_or_default().to_string(), self.wake.clone());
@@ -848,19 +1278,27 @@ impl Chat {
             (None, Some(t)) => self.entries.push(Entry::Assistant(t.replace("**", ""))),
             (None, None) => self.entries.push(Entry::Problem("The AI app finished without saying anything.".into())),
         }
-        self.over(s, w.turn, &w.label, w.check);
+        if w.way.talk && matches!(self.entries.last(), Some(Entry::Assistant(_))) {
+            self.entries.push(Entry::Talked);
+        }
+        self.over(s, w.turn, &w.label, w.check, w.way.hold.then_some(w.open));
     }
 
     /// Joins the edits of a request into one undo step and says so in the conversation.
     pub fn ended(&mut self, s: &mut Session, turn: Turn, label: &str) {
-        self.over(s, turn, label, None);
+        self.over(s, turn, label, None, None);
     }
-    fn over(&mut self, s: &mut Session, turn: Turn, label: &str, check: Option<UndoMark>) {
+    fn over(&mut self, s: &mut Session, turn: Turn, label: &str, check: Option<UndoMark>, hold: Option<Option<ItemId>>) {
         match turn.end(s, label) {
             editor::Ended::Nothing => {}
             // what the check put right goes back together with the edit
             editor::Ended::Changed(mark) if check.is_some_and(|before| self.grown(before, mark)) => {}
             editor::Ended::Mixed => self.entries.push(Entry::Mixed),
+            editor::Ended::Changed(_) if hold.is_some() => {
+                if let Some((held, changes)) = Held::hold(s, hold.flatten()) {
+                    self.entries.push(Entry::Proposal(Proposal { changes, decided: Decided::Open, held: Some(held) }));
+                }
+            }
             editor::Ended::Changed(mark) => self.entries.push(Entry::Changed(Changed { mark: Some(mark), steps: 1, undone: false })),
         }
     }
@@ -883,9 +1321,21 @@ impl Chat {
         self.kept = None;
     }
 
+    /// Whether the edit that `entry` belongs to is on the timeline: not undone, and no proposal that
+    /// was not applied.
+    pub fn stands(&self, entry: usize) -> bool {
+        let end = self.entries.iter().skip(entry).find_map(|e| match e {
+            Entry::Changed(c) => Some(!c.undone),
+            // one that was applied has its `Changed` after it
+            Entry::Proposal(p) if p.decided != Decided::Yes => Some(false),
+            _ => None,
+        });
+        end.unwrap_or(true)
+    }
+
     /// Put part `part` of the cuts at `entry` back.
     pub fn put_back(&mut self, s: &mut Session, entry: usize, part: usize) {
-        if self.working() {
+        if self.working() || !self.stands(entry) {
             return;
         }
         let before = s.undo_mark();
@@ -995,7 +1445,7 @@ mod tests {
         let mut c = Chat::default();
         let p = Provider::ChatGpt;
         assert_eq!(c.ai(p, Some("a")).model.as_deref(), Some("a"), "the list is not in yet");
-        c.statuses[1] = Some((Status::Ready, vec![Model { id: "b".into(), name: "B".into(), about: String::new() }]));
+        c.statuses[1] = Some((Status::Ready, vec![Model { id: "b".into(), name: "B".into(), ..Default::default() }]));
         assert_eq!((c.ai(p, Some("a")).model, c.ai(p, Some("b")).model.as_deref(), c.ai(p, None).model), (None, Some("b"), None));
     }
 
@@ -1004,5 +1454,132 @@ mod tests {
         let mut c = Chat::default();
         c.entries.extend([graphic(Making::Ready(1, String::new())), graphic(Making::Ready(2, String::new())), graphic(Making::Failed("x".into()))]);
         assert_eq!((c.versions(0), c.versions(1), c.versions(2)), (None, Some(2), None));
+    }
+
+    fn film() -> Session {
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"width": 320, "height": 180, "fps": 25})).unwrap();
+        for (n, color) in ["#0000ff", "#00ff00"].iter().enumerate() {
+            let item = s.execute("file.newColorMatte", json!({"color": color, "seconds": 10})).unwrap()["item"].clone();
+            s.execute("timeline.place", json!({"item": item, "track": "V1", "time": n as i64 * 10 * filmcraft_time::TICKS_PER_SECOND})).unwrap();
+        }
+        s
+    }
+    /// A request that adds a marker, as it ends in the mode `Show me first`.
+    fn proposed(c: &mut Chat, s: &mut Session) -> usize {
+        let (mut turn, open) = (Turn::begin(s), s.state.active_sequence);
+        turn.before(s);
+        s.execute("markers.add", json!({"time": 0, "name": "AI"})).unwrap();
+        turn.after(s);
+        c.over(s, turn, "AI: x", None, Some(open));
+        c.open_proposal().unwrap()
+    }
+
+    #[test]
+    fn a_proposal_changes_nothing_until_it_is_applied_and_is_undone_as_one() {
+        let (mut s, mut c) = (film(), Chat::default());
+        c.poll(&mut s);
+        let was = s.project.clone();
+        let n = proposed(&mut c, &mut s);
+        assert_eq!(*s.project, *was);
+        assert!(c.request("next").contains("NOT on the timeline"));
+        // a plain yes needs no AI app
+        c.send(&mut s, &Provider::Claude.into(), "Yes!");
+        assert!(!c.working() && s.active_sequence().unwrap().markers.len() == 1);
+        assert_eq!(c.standing(&s, n), Standing::Over, "decided");
+        let last = c.entries.len() - 1;
+        assert!(c.can_undo(&s, last));
+        c.undo(&mut s, last);
+        assert_eq!(*s.project, *was);
+
+        let n = proposed(&mut c, &mut s);
+        c.show(&mut s, n, true);
+        c.turn_down(&mut s, n);
+        assert_eq!(*s.project, *was);
+        assert!(c.request("next").contains("turned your proposal down"));
+    }
+
+    #[test]
+    fn a_proposal_can_not_be_applied_over_later_edits() {
+        let (mut s, mut c) = (film(), Chat::default());
+        c.poll(&mut s);
+        let n = proposed(&mut c, &mut s);
+        s.execute("markers.add", json!({"time": 0, "name": "mine"})).unwrap();
+        c.apply(&mut s, n);
+        assert_eq!(s.active_sequence().unwrap().markers.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["mine"]);
+    }
+
+    #[test]
+    fn while_talking_no_tool_can_change_anything() {
+        let (talk, hold) = (Way { talk: true, hold: false }, Way { talk: false, hold: true });
+        let open: Vec<&str> = all_tools().iter().filter(|t| talk.refuses(t.name, t.read_only).is_none()).map(|t| t.name).collect();
+        for t in ["cut", "edit", "grade", "add_sounds", "add_music", "rough_cut", "make_graphic", "camera_move", "correct_words"] {
+            assert!(!open.contains(&t), "{t}");
+        }
+        assert!(open.contains(&"timeline") && open.contains(&"see"));
+        assert!(talk.refuses("made_up", false).is_some());
+        assert!(hold.refuses("make_graphic", false).is_some() && hold.refuses("cut", false).is_none());
+    }
+
+    #[test]
+    fn what_to_remember_is_kept_at_once_corrected_and_sent_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = film();
+        s.prefs_path = Some(dir.path().join("preferences.json"));
+        let mut c = Chat::default();
+        c.poll(&mut s);
+        c.send(&mut s, &Provider::Claude.into(), "Remember that captions are yellow");
+        assert!(!c.working(), "no AI app is asked");
+        assert!(c.with_notes(&s, "add captions").starts_with("<memory>") && c.with_notes(&s, "x").contains("Captions are yellow"));
+        let id = memory::notes(&s, Scope::Creator)[0].id.clone();
+        memory::correct(&mut s, &id, "Captions are white").unwrap();
+        assert!(!c.with_notes(&s, "x").split("<earlier>").next().unwrap().contains("yellow"));
+        let n = c.entries.len() - 1;
+        c.remember(&mut s, n, false).unwrap();
+        assert!(!c.with_notes(&s, "x").contains("<memory>"));
+    }
+
+    #[test]
+    fn old_talk_about_the_same_comes_back() {
+        let mut c = Chat::default();
+        c.entries.push(Entry::You("The sponsor logo goes top left".into()));
+        c.entries.push(Entry::You("Trim the ending".into()));
+        c.entries.push(Entry::You("x".repeat(MEMORY)));
+        let r = c.request("where does the logo go");
+        assert!(r.contains("sponsor logo") && !r.contains("Trim"), "{r}");
+    }
+
+    #[test]
+    fn talk_is_not_lost_when_the_project_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = film();
+        let mut c = Chat::default();
+        c.poll(&mut s);
+        s.execute("file.saveAs", json!({"path": dir.path().join("a.fcproj").to_string_lossy()})).unwrap();
+        c.poll(&mut s);
+        assert!(!s.is_dirty());
+        c.entries.push(Entry::You("Is it too long?".into()));
+        c.poll(&mut s);
+        assert!(s.is_dirty(), "so closing asks");
+    }
+
+    #[test]
+    fn only_the_chosen_sounds_are_added_and_the_others_are_kept_in_mind() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = film();
+        s.execute("file.saveAs", json!({"path": dir.path().join("a.fcproj").to_string_lossy()})).unwrap();
+        let mut c = Chat::default();
+        c.poll(&mut s);
+        let was = s.project.clone();
+        let pick = |name: &str, at: f64| Pick { wish: Wish { name: name.into(), at, level: "normal".into(), why: "the scene changes".into() }, on: true };
+        c.entries.push(Entry::Sounds(SoundOffer { picks: vec![pick("Whoosh", 10.0), pick("Hit", 10.0)], decided: Decided::Open, problem: None }));
+        c.pick_sound(0, 1, false);
+        c.sound_level(0, 0, "soft");
+        c.decide_sounds(&mut s, 0, true);
+        let names: Vec<&str> = s.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| &t.items).map(|i| i.name.as_str()).collect();
+        assert!(names.len() == 1 && names[0].contains("Whoosh"), "{names:?}");
+        assert!(memory::context(&s, "", 1000).contains("Did not want the sound Hit"));
+        c.undo(&mut s, 1);
+        assert_eq!(*s.project, *was);
     }
 }

@@ -776,7 +776,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     // File dialogs for commands that need a path.
     if menu
         && ((id == "file.import" && params.get("paths").is_none() && params.get("path").is_none())
-            || (id == "file.importImageSequence" && params.get("path").is_none())
+            || (matches!(id, "file.importImageSequence" | "file.exportHandoff" | "file.importHandoff") && params.get("path").is_none())
             || (id == "file.saveAs" && params.get("path").is_none())
             || (id == "file.saveCopy" && params.get("path").is_none())
             || (id == "file.open" && params.get("path").is_none())

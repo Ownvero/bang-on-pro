@@ -160,3 +160,11 @@ fn the_port_wants_its_token_and_answers_calls() {
     assert_eq!(v["result"]["content"][0]["text"], "ok");
     assert_eq!(v["result"]["content"][1]["data"], "AQID");
 }
+
+#[cfg(unix)]
+#[test]
+fn nobody_else_can_read_the_token() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let d = private_dir().unwrap();
+    assert_eq!(std::fs::metadata(d.path()).unwrap().permissions().mode() & 0o077, 0);
+}

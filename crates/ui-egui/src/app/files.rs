@@ -98,6 +98,31 @@ impl FilmcraftApp {
                 let Some(path) = paths.into_iter().next() else { return Ok(Value::Null) };
                 app.session.execute("captions.import", json!({"path": path})).map_err(|e| e.to_string())
             }),
+            "file.exportHandoff" => {
+                filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&self.session))?;
+                self.pick(FileDialog::Folder { at: None }, |app, paths| {
+                    let Some(path) = paths.into_iter().next() else { return Ok(Value::Null) };
+                    let r = app.session.execute("file.exportHandoff", json!({"path": path})).map_err(|e| e.to_string());
+                    app.ui.status = match &r {
+                        Ok(v) => tlf!("Handoff revision {number} written to {folder}", number = v["revision"].as_u64().unwrap_or(0), folder = path),
+                        Err(e) => e.clone(),
+                    };
+                    r
+                })
+            }
+            "file.importHandoff" => self.pick(FileDialog::open_files(&["json"]), |app, paths| {
+                let Some(path) = paths.into_iter().next() else { return Ok(Value::Null) };
+                let r = app.session.execute("file.importHandoff", json!({"path": path})).map_err(|e| e.to_string());
+                app.ui.status = match &r {
+                    Ok(v) => tlf!(
+                        "Imported handoff revision {number}, with {notes} notes as markers",
+                        number = v["revision"].as_u64().unwrap_or(0),
+                        notes = v["notes"].as_u64().unwrap_or(0)
+                    ),
+                    Err(e) => e.clone(),
+                };
+                r
+            }),
             _ => match EXPORT_SAVE_DIALOGS.iter().find(|(c, ..)| *c == id) {
                 Some(&(_, filter, ext)) => self.export_save_dialog(id, filter, ext, params),
                 None => Err(format!("no dialog for {id}")),

@@ -188,6 +188,8 @@ pub struct Preferences {
     pub assistant_models: std::collections::BTreeMap<String, String>,
     /// A folder of the user's own sound effects and music for the assistant; empty until chosen.
     pub sounds_folder: String,
+    /// Whether the assistant edits at once, shows its edits first, or only talks; empty: at once.
+    pub assistant_mode: String,
 }
 
 impl Default for Preferences {
@@ -218,6 +220,7 @@ impl Default for Preferences {
             assistant: String::new(),
             assistant_models: Default::default(),
             sounds_folder: String::new(),
+            assistant_mode: String::new(),
         }
     }
 }
