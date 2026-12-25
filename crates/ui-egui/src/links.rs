@@ -1,7 +1,7 @@
 //! Project links (Help menu, About dialog, Home screen).
 
 /// Where problems with Bang On Pro are reported.
-pub const ISSUES: &str = "https://github.com/Libanalijama/bang-on-editor/issues";
+pub const ISSUES: &str = "https://gitlab.com/ownvero-group/bang-on-pro/-/work_items";
 /// The open-source editor Bang On Pro is built on.
 pub const GITHUB: &str = "https://github.com/storytold/filmcraft";
 
