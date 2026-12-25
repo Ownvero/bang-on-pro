@@ -128,14 +128,30 @@ build-windows:
     paths: [upload/Bang-On-Pro-Windows-x64.zip]
     expire_in: 1 week
 
+# Software graphics (Mesa) for test-windows; never part of the download.
+windows-test-drivers:
+  extends: .windows
+  stage: build
+  image: alpine:3.22
+  timeout: 10m
+  script:
+    - apk add -q curl 7zip
+    - curl -sSfL --retry 3 -o mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z
+    - echo "13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c  mesa.7z" | sha256sum -c
+    - 7z e -bd -odrivers mesa.7z x64/opengl32.dll x64/libgallium_wgl.dll
+    - test -s drivers/opengl32.dll && test -s drivers/libgallium_wgl.dll
+  artifacts:
+    paths: [drivers/]
+    expire_in: 1 week
+
 test-windows:
   extends: .windows
   stage: test
-  needs: [build-windows]
+  needs: [build-windows, windows-test-drivers]
   tags: [saas-windows-medium-amd64]
   timeout: 20m
   script:
-    - powershell -NoProfile -ExecutionPolicy Bypass -File packaging\smoke-test.ps1 upload\Bang-On-Pro-Windows-x64.zip smoke
+    - powershell -NoProfile -ExecutionPolicy Bypass -File packaging\smoke-test.ps1 upload\Bang-On-Pro-Windows-x64.zip smoke drivers
   artifacts:
     when: always
     paths: [smoke/]

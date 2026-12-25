@@ -1,7 +1,11 @@
 # Unpack the Windows download, start the app, check that its window really draws and save a
 # picture of it. The Windows twin of smoke-test.py.
-# Usage: packaging\smoke-test.ps1 <zip> <output folder>
-param([string]$Zip, [string]$Out)
+# Usage: packaging\smoke-test.ps1 <zip> <output folder> [<drivers folder>]
+# GitLab's Windows machine is a Server Core with no graphics card and no opengl32.dll, so the
+# drivers folder brings a software one (Mesa), for this test only. It draws with OpenGL: the test
+# runs without a desktop, where Windows refuses the window copy that Mesa's Vulkan needs. The app
+# itself starts with Vulkan or DirectX 12, so try a release on a real PC as well.
+param([string]$Zip, [string]$Out, [string]$Drivers)
 $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
@@ -9,6 +13,10 @@ $dir = Join-Path $env:TEMP "bang-on-smoke"
 Expand-Archive $Zip $dir -Force
 $exe = Join-Path $dir "Bang On Pro.exe"
 $port = 9886
+if ($Drivers) {
+  Copy-Item (Join-Path $Drivers "*.dll") $dir
+  $env:WGPU_BACKEND = "gl"
+}
 $v = (Get-Item $exe).VersionInfo
 Write-Output "$($v.ProductName) $($v.ProductVersion) - $($v.FileDescription)"
 $bytes = New-Object byte[] 32
