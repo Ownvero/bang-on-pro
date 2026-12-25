@@ -88,34 +88,37 @@ test-linux:
     paths: [smoke/]
     expire_in: 1 week
 
+# Built on Linux: the free Windows machine stops a job after two hours, too short for this build.
+# The finished app is still started on real Windows by test-windows.
 build-windows:
   extends: .windows
   stage: build
-  tags: [saas-windows-medium-amd64]
-  timeout: 3h
+  image: ubuntu:24.04
+  tags: [saas-linux-medium-amd64]
+  timeout: 2h
   variables:
-    RUSTFLAGS: "-C target-feature=+crt-static"
+    XWIN_ACCEPT_LICENSE: "1"
+    XWIN_ARCH: x86_64
   script:
-    - $ErrorActionPreference = "Stop"; $ProgressPreference = "SilentlyContinue"
-    - git config core.longpaths true
-    - git fetch --depth 1 origin "refs/tags/$env:RELEASE_TAG"
-    - git checkout -q FETCH_HEAD
-    - $env:FILMCRAFT_BUILD_SHA = (git rev-parse HEAD); $env:FILMCRAFT_BUILD_DATE = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
-    - Invoke-WebRequest -UseBasicParsing https://win.rustup.rs/x86_64 -OutFile rustup-init.exe
-    - .\rustup-init.exe -y -q --profile minimal --default-host x86_64-pc-windows-msvc --default-toolchain stable
-    - $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
-    # fail in seconds, not after an hour, if the machine has no Microsoft linker
-    - Set-Content -Encoding ascii linkcheck.rs "fn main() {}"
-    - rustc linkcheck.rs -o linkcheck.exe
-    - cargo build --release --locked -p filmcraft --features filmcraft/neural-voices --target x86_64-pc-windows-msvc
+    - export DEBIAN_FRONTEND=noninteractive
+    - apt-get update -qq
+    - apt-get install -y -qq build-essential ca-certificates curl git clang lld llvm python3-venv zip
+    - python3 -m venv /opt/xwin && /opt/xwin/bin/pip install -q cargo-xwin==0.25.0
+    - cp packaging/windows/cross-build.sh /tmp/cross-build.sh
+    # the source exactly as tagged, even when a newer copy of this file runs it
+    - git fetch --depth 1 origin "refs/tags/$RELEASE_TAG" && git checkout -q FETCH_HEAD
+    - export FILMCRAFT_BUILD_SHA="$(git rev-parse HEAD)" FILMCRAFT_BUILD_DATE="$(date -u +%Y-%m-%d)"
+    - curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --target x86_64-pc-windows-msvc
+    - . "$HOME/.cargo/env" && export PATH="/opt/xwin/bin:$PATH"
+    - bash /tmp/cross-build.sh
     - |
-      $stage = "upload\Bang-On-Pro-Windows-x64"
-      New-Item -ItemType Directory -Force -Path "$stage\music" | Out-Null
-      Copy-Item "target\x86_64-pc-windows-msvc\release\filmcraft.exe" "$stage\Bang On Pro.exe"
-      Copy-Item "assets\music\*.mp3", "assets\music\*.attribution", "assets\music\LICENSE.txt" "$stage\music\"
-      Copy-Item "README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE" "$stage\"
-      Compress-Archive -Path "$stage\*" -DestinationPath "upload\Bang-On-Pro-Windows-x64.zip" -Force
-      Get-ChildItem upload
+      STAGE="upload/Bang-On-Pro-Windows-x64"
+      mkdir -p "$STAGE/music"
+      cp target/x86_64-pc-windows-msvc/release/filmcraft.exe "$STAGE/Bang On Pro.exe"
+      cp assets/music/*.mp3 assets/music/*.attribution assets/music/LICENSE.txt "$STAGE/music/"
+      cp README.md LICENSE-MIT LICENSE-APACHE NOTICE "$STAGE/"
+      (cd "$STAGE" && zip -q -r ../Bang-On-Pro-Windows-x64.zip .)
+      ls -l upload
   artifacts:
     paths: [upload/Bang-On-Pro-Windows-x64.zip]
     expire_in: 1 week

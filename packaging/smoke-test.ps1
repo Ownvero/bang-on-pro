@@ -9,6 +9,8 @@ $dir = Join-Path $env:TEMP "bang-on-smoke"
 Expand-Archive $Zip $dir -Force
 $exe = Join-Path $dir "Bang On Pro.exe"
 $port = 9886
+$v = (Get-Item $exe).VersionInfo
+Write-Output "$($v.ProductName) $($v.ProductVersion) - $($v.FileDescription)"
 $bytes = New-Object byte[] 32
 [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
 $token = -join ($bytes | ForEach-Object { $_.ToString("x2") })
