@@ -924,6 +924,12 @@ fn opening_a_clip_in_source_clears_another_panels_maximize() {
     assert_eq!(d.app().ui.focused, PanelKind::Source);
 }
 
+/// Every AI app counts as signed in, whatever this computer has: the real answer would come in the
+/// middle of a test and put the connect cards in place of the conversation.
+fn signed_in(d: &mut Driver) {
+    d.app().assistant.chat.pretend([filmcraft_assistant::Status::Ready; filmcraft_assistant::Provider::ALL.len()]);
+}
+
 /// The AI Assistant panel draws its talk, and Put back and Undo all do what they say. No AI app runs.
 #[test]
 fn assistant_panel_lists_cuts_and_takes_a_request_back() {
@@ -932,6 +938,7 @@ fn assistant_panel_lists_cuts_and_takes_a_request_back() {
     let mut prefs = d.app().session.prefs.clone();
     prefs.assistant = Provider::Claude.id().into();
     d.app().session.set_prefs(prefs).unwrap();
+    signed_in(&mut d);
     let before = d.app().session.active_sequence().unwrap().duration();
     {
         let app = d.app();
@@ -1017,6 +1024,7 @@ fn assistant_panel_takes_a_video_to_edit_like() {
     let mut prefs = d.app().session.prefs.clone();
     prefs.assistant = Provider::Claude.id().into();
     d.app().session.set_prefs(prefs).unwrap();
+    signed_in(&mut d);
     d.app().hooks.pick_open_file = Some(Box::new(|_, _| Some("/nowhere/Great ad.mp4".into())));
     d.ok("ui.menu.invoke", json!({"id": "window.panel.Assistant"}));
     d.frames(3);
@@ -1038,6 +1046,7 @@ fn assistant_panel_lets_the_user_choose_the_model() {
     prefs.assistant = Provider::Claude.id().into();
     prefs.assistant_models = [("claude".to_string(), "opus".to_string()), ("chatgpt".to_string(), "x".to_string())].into();
     d.app().session.set_prefs(prefs).unwrap();
+    signed_in(&mut d);
     d.ok("ui.menu.invoke", json!({"id": "window.panel.Assistant"}));
     d.frames(3);
     d.click("assistant.model");
@@ -1056,6 +1065,7 @@ fn assistant_panel_takes_a_folder_of_sounds_and_lets_it_go() {
     let mut prefs = d.app().session.prefs.clone();
     prefs.assistant = filmcraft_assistant::Provider::Claude.id().into();
     d.app().session.set_prefs(prefs).unwrap();
+    signed_in(&mut d);
     d.ok("ui.menu.invoke", json!({"id": "window.panel.Assistant"}));
     d.frames(3);
     let picked = dir.clone();
@@ -1078,6 +1088,7 @@ fn assistant_panel_offers_pictures_and_adds_none_by_itself() {
     let mut prefs = d.app().session.prefs.clone();
     prefs.assistant = Provider::Claude.id().into();
     d.app().session.set_prefs(prefs).unwrap();
+    signed_in(&mut d);
     d.ok("ui.menu.invoke", json!({"id": "window.panel.Assistant"}));
     let picture = |t: &str| Picture { title: t.into(), by: "Ann".into(), licence: "CC BY 4.0".into(), width: 1024, height: 683, ..Default::default() };
     let preview = |c: [u8; 4]| Preview { width: 120, height: 80, rgba: c.repeat(120 * 80) };
@@ -1110,6 +1121,7 @@ fn assistant_panel_asks_before_it_adds_or_remembers() {
     let mut prefs = d.app().session.prefs.clone();
     prefs.assistant = Provider::Claude.id().into();
     d.app().session.set_prefs(prefs).unwrap();
+    signed_in(&mut d);
     d.app().session.prefs_path = Some(dir.path().join("preferences.json"));
     d.exec("file.saveAs", json!({"path": dir.path().join("Film.fcproj").to_string_lossy()}));
     let at = d.exec("sounds.moments", json!({}))["moments"][0]["at"].clone();
@@ -1171,6 +1183,7 @@ fn assistant_panel_shows_graphics_and_their_versions() {
     let mut prefs = d.app().session.prefs.clone();
     prefs.assistant = Provider::Claude.id().into();
     d.app().session.set_prefs(prefs).unwrap();
+    signed_in(&mut d);
     d.exec("file.saveAs", json!({"path": dir.join("Film.fcproj").to_string_lossy()}));
     let clip = {
         let s = &mut d.app().session;
