@@ -6,20 +6,20 @@
 
 <p align="center"><b>Editing software for AI agents.</b> Cut by hand, or tell your own Claude, ChatGPT, or Google Antigravity plan what you want and watch it edit your timeline.</p>
 
-<h2 align="center">⬇️ Download Bang On Pro: <a href="https://gitlab.com/ownvero-group/bang-on-pro/-/releases/v1.0.0/downloads/Bang-On-Pro-macOS-Universal.dmg">Mac</a> · <a href="https://gitlab.com/ownvero-group/bang-on-pro/-/releases/v1.0.0/downloads/Bang-On-Pro-Windows-x64.zip">Windows</a> · <a href="https://gitlab.com/ownvero-group/bang-on-pro/-/releases/v1.0.0/downloads/Bang-On-Pro-Linux-x64.tar.gz">Linux</a></h2>
+<h2 align="center">⬇️ Download Bang On Pro: <a href="https://gitlab.com/ownvero-group/bang-on-pro/-/releases/permalink/latest/downloads/Bang-On-Pro-macOS-Universal.dmg">Mac</a> · <a href="https://gitlab.com/ownvero-group/bang-on-pro/-/releases/permalink/latest/downloads/Bang-On-Pro-Windows-x64.zip">Windows</a> · <a href="https://gitlab.com/ownvero-group/bang-on-pro/-/releases/permalink/latest/downloads/Bang-On-Pro-Linux-x64.tar.gz">Linux</a></h2>
 
 <p align="center">
-  Mac: Apple Silicon and Intel. Windows and Linux: 64-bit. All files are on the <a href="https://gitlab.com/ownvero-group/bang-on-pro/-/releases/v1.0.0">download page</a>.<br>
+  Mac: Apple Silicon and Intel. Windows and Linux: 64-bit. All files are on the <a href="https://gitlab.com/ownvero-group/bang-on-pro/-/releases/permalink/latest">download page</a>.<br>
   <a href="#build-from-source">Build from source</a>
 </p>
 
 ## Quick Start
 
-1. **[Download Bang On Pro](https://gitlab.com/ownvero-group/bang-on-pro/-/releases/v1.0.0)** for your computer and open it:
-   - **Mac:** open [`Bang-On-Pro-macOS-Universal.dmg`](https://gitlab.com/ownvero-group/bang-on-pro/-/releases/v1.0.0/downloads/Bang-On-Pro-macOS-Universal.dmg) and drag **Bang On Pro** to **Applications**.
+1. **[Download Bang On Pro](https://gitlab.com/ownvero-group/bang-on-pro/-/releases/permalink/latest)** for your computer and open it:
+   - **Mac:** open [`Bang-On-Pro-macOS-Universal.dmg`](https://gitlab.com/ownvero-group/bang-on-pro/-/releases/permalink/latest/downloads/Bang-On-Pro-macOS-Universal.dmg) and drag **Bang On Pro** to **Applications**.
    - **Windows (64-bit):** right-click `Bang-On-Pro-Windows-x64.zip`, choose **Extract All**, then run **Bang On Pro.exe** from the extracted folder.
-   - **Linux (64-bit):** extract [`Bang-On-Pro-Linux-x64.tar.gz`](https://gitlab.com/ownvero-group/bang-on-pro/-/releases/v1.0.0/downloads/Bang-On-Pro-Linux-x64.tar.gz) and run `./bang-on-pro`. Needs Ubuntu 24.04 or something as recent (glibc 2.39).
-2. **Connect your AI plan** in the **AI Assistant** panel — supports **Claude Code**, **OpenAI Codex (ChatGPT)**, and **Google Antigravity** (runs on your own subscription; no API keys or extra fees). Or use **OpenCode** with a model on your own computer. See [the assistant guide](docs/ai-assistant.md).
+   - **Linux (64-bit):** extract [`Bang-On-Pro-Linux-x64.tar.gz`](https://gitlab.com/ownvero-group/bang-on-pro/-/releases/permalink/latest/downloads/Bang-On-Pro-Linux-x64.tar.gz) and run `./bang-on-pro`. Needs Ubuntu 24.04 or something as recent (glibc 2.39).
+2. **Connect your AI plan** on the home screen, or in the **AI Assistant** panel — supports **Claude Code**, **OpenAI Codex (ChatGPT)**, and **Google Antigravity** (runs on your own subscription; no API keys or extra fees). Or use **OpenCode** with a model on your own computer. See [the assistant guide](docs/ai-assistant.md).
 3. **AI Motion Graphics (1-click in-app setup):** On first launch, the Welcome screen checks if **Node.js 22+** and **HyperFrames** are installed. If either is missing, click **Download Node.js** or **Install Motion Graphics** right inside Bang On Pro — no terminal needed.
 4. **Drop in your footage** (and optionally a reference video to match its pacing, captions, and graphics) and ask the AI to edit.
 
