@@ -19,7 +19,7 @@ jobs:
     name: macOS (Apple Silicon + Intel Universal)
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -28,7 +28,7 @@ jobs:
           bash packaging/macos/package.sh --arch universal
           mkdir -p upload
           cp dist/release/bang-on-pro-*-macos-universal.dmg upload/Bang-On-Pro-macOS-Universal.dmg
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-universal
           path: upload/Bang-On-Pro-macOS-Universal.dmg
@@ -37,7 +37,7 @@ jobs:
     name: Windows (x64)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
@@ -53,7 +53,7 @@ jobs:
           Copy-Item "assets\music\*.mp3", "assets\music\*.attribution", "assets\music\LICENSE.txt" "$stage\music\"
           Copy-Item "README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE" "$stage\"
           Compress-Archive -Path "$stage\*" -DestinationPath "upload\Bang-On-Pro-Windows-x64.zip" -Force
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-x64
           path: upload/Bang-On-Pro-Windows-x64.zip
@@ -62,7 +62,7 @@ jobs:
     name: Linux (x64)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux audio and window dev libraries
         run: |
@@ -78,7 +78,7 @@ jobs:
           cp assets/music/*.mp3 assets/music/*.attribution assets/music/LICENSE.txt "$STAGE/music/"
           cp README.md LICENSE-MIT LICENSE-APACHE NOTICE "$STAGE/"
           tar -czf upload/Bang-On-Pro-Linux-x64.tar.gz -C upload Bang-On-Pro-Linux-x64
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-x64
           path: upload/Bang-On-Pro-Linux-x64.tar.gz
@@ -88,12 +88,12 @@ jobs:
     needs: [macos, windows, linux]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           name: "Bang On Pro ${{ inputs.tag || github.ref_name }}"
